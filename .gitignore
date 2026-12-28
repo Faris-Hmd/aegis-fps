@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Android build outputs & copied web assets
+*.apk
+*.idsig
+*.keystore
+*.jks
+android-app/build/
+android-app/assets/
+
+# OS / editor / logs
+.DS_Store
+Thumbs.db
+*.log

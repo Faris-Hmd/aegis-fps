@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#050a12">
+  <meta name="screen-orientation" content="landscape">
+  <title>إيجيس FPS</title>
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
+  <link rel="apple-touch-icon" href="/icons/icon-512.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/fonts/cairo.css">
+  <link rel="stylesheet" href="/style.css?v=32">
+  <link rel="stylesheet" href="/lobby.css?v=18">
+</head>
+<body>
+  <div id="game-root">
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Screen FX -->
+    <div id="fx-damage" class="screen-fx"></div>
+    <div id="fx-heal" class="screen-fx"></div>
+    <div id="fx-speed" class="screen-fx"></div>
+    <div id="fx-speed-lines" class="screen-fx"></div>
+    <div id="fx-boost" class="screen-fx"></div>
+    <div id="scanlines"></div>
+
+    <!-- Active HUD -->
+    <div id="hud" class="hidden" dir="ltr">
+      <div id="enemy-hud-layer" class="enemy-hud-layer"></div>
+
+      <div class="hud-top">
+        <div class="hud-top-left">
+          <div class="wave-hostiles-pill">
+            <span class="pill-part wave-part">
+              <span id="hud-mode-label">WAVE</span>
+              <span id="hud-wave" class="pill-val">1</span>
+            </span>
+            <span class="pill-divider">|</span>
+            <span class="pill-part hostiles-part">
+              <span class="pill-label">HOSTILES</span>
+              <span id="hud-enemies" class="pill-val hostile-num">0</span>
+            </span>
+          </div>
+          <div id="hud-boost-pill" class="boost-pill hidden">⚡ <span id="hud-boost-sec">0</span>s</div>
+          <div id="hud-lan-pill" class="lan-hud-pill hidden">LAN</div>
+          <div id="battle-feed" class="battle-feed" dir="rtl" aria-live="polite"></div>
+        </div>
+
+        <div class="hud-center-top">
+          <div id="halo-shield-wrap" class="halo-shield-wrap">
+            <div class="halo-shield-frame">
+              <div class="halo-shield-track">
+                <div id="halo-shield-fill" class="halo-shield-fill" style="width:100%"></div>
+                <div class="halo-shield-ticks" aria-hidden="true"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="hud-top-right">
+          <div class="hud-card score-wrap">
+            <div class="stat-row" id="hud-score-row">
+              <span class="label">SCORE</span>
+              <span id="hud-score" class="value accent">0</span>
+            </div>
+            <div class="stat-row">
+              <span class="label">KILLS</span>
+              <span id="hud-kills" class="value">0</span>
+            </div>
+          </div>
+          <button id="btn-cam-toggle" class="hud-cam-btn" type="button" title="تبديل الكاميرا (V)" aria-label="تبديل الكاميرا">1P</button>
+          <button id="btn-pause-hud" class="hud-pause-btn" type="button" title="إيقاف مؤقت" aria-label="إيقاف مؤقت">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1.4"/><rect x="14" y="4" width="4" height="16" rx="1.4"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="wave-banner" class="banner hidden">
+        <div id="wave-banner-sub" class="banner-sub">أعداء قادمون</div>
+        <div id="wave-banner-title" class="banner-title">الموجة 1</div>
+      </div>
+      <div id="kill-banner" class="kill-banner hidden"></div>
+
+      <div id="crosshair">
+        <span class="ch-line ch-top"></span>
+        <span class="ch-line ch-bottom"></span>
+        <span class="ch-line ch-left"></span>
+        <span class="ch-line ch-right"></span>
+        <span class="ch-dot"></span>
+        <div id="hitmarker">
+          <span class="hm-l1"></span>
+          <span class="hm-l2"></span>
+          <span class="hm-l3"></span>
+          <span class="hm-l4"></span>
+        </div>
+      </div>
+
+      <div id="rail-scope" class="hidden">
+        <div class="scope-ring"></div>
+        <div class="scope-h"></div>
+        <div class="scope-v"></div>
+      </div>
+
+      <div class="hud-bottom">
+        <div class="hud-bottom-spacer"></div>
+        <div class="hud-bottom-center">
+          <button id="equip-prompt" class="equip-prompt hidden" type="button">
+            <span class="eq-key">E</span>
+            <span id="equip-prompt-text" class="eq-text">EQUIP SHOTGUN</span>
+          </button>
+          <div class="hud-action-row">
+            <button id="btn-weapon-switch" class="hud-action-btn hidden" type="button" title="Switch Weapon (E / Q)" aria-label="Switch Weapon">
+              <span class="eq-key">E</span>
+              <span id="btn-weapon-switch-text" class="eq-text">SWITCH</span>
+            </button>
+          </div>
+          <div id="control-strip" class="control-strip">
+            <span><b>WASD</b></span>
+            <span class="hint-sep">/</span>
+            <span><b>SHIFT</b></span>
+            <span class="hint-sep">/</span>
+            <span><b>SPACE</b></span>
+            <span class="hint-sep">/</span>
+            <span><b>LMB</b></span>
+            <span class="hint-sep">/</span>
+            <span><b>RMB</b></span>
+            <span class="hint-sep">/</span>
+            <span><b>R</b></span>
+            <span class="hint-sep">/</span>
+            <span><b>E</b> EQUIP</span>
+          </div>
+          <div class="active-weapon-bar">
+            <span class="aw-dot" id="aw-dot"></span>
+            <span id="aw-name" class="aw-name">MK-IX ENERGY BLASTER</span>
+          </div>
+        </div>
+
+        <div class="hud-card ammo-card halo-ammo-hud">
+          <div id="hud-weapon-name" class="weapon-title">MK-IX ENERGY BLASTER</div>
+          <div class="ammo-readout">
+            <span id="hud-ammo" class="ammo-cur">28</span>
+            <span class="ammo-sep">/</span>
+            <span id="hud-ammo-max" class="ammo-max">28</span>
+          </div>
+          <div id="hud-ammo-pips" class="halo-ammo-pips" aria-hidden="true"></div>
+          <div id="hud-reload-wrap" class="reload-track hidden">
+            <div id="hud-reload-bar" class="reload-fill"></div>
+          </div>
+          <div id="hud-ammo-hint" class="ammo-hint">READY</div>
+        </div>
+      </div>
+
+      <div id="touch-controls" class="touch-controls hidden">
+        <div id="joy-zone" class="joy-zone">
+          <div id="joy-base" class="joy-base">
+            <div id="joy-knob" class="joy-knob"></div>
+          </div>
+        </div>
+        <div id="aim-zone" class="aim-zone"></div>
+
+        <button id="btn-touch-sprint" class="t-btn t-sprint" type="button" aria-label="جري سريع">
+          <img class="t-ico" src="/assets/ui/fps-hud/hud_sprint.png" alt="" draggable="false">
+        </button>
+        <button id="btn-touch-fire-left" class="t-btn t-fire-left hidden" type="button" aria-label="إطلاق يسار">
+          <img class="t-ico" src="/assets/ui/fps-hud/hud_fire.png" alt="" draggable="false">
+        </button>
+
+        <div class="touch-actions">
+          <button id="btn-touch-fire" class="t-btn t-fire" type="button" aria-label="إطلاق">
+            <img class="t-ico" src="/assets/ui/fps-hud/hud_fire.png" alt="" draggable="false">
+          </button>
+          <button id="btn-touch-ads" class="t-btn t-ads" type="button" aria-label="تصويب">
+            <img class="t-ico" src="/assets/ui/fps-hud/hud_scope.png" alt="" draggable="false">
+          </button>
+          <button id="btn-touch-jump" class="t-btn t-jump" type="button" aria-label="قفز">
+            <img class="t-ico" src="/assets/ui/fps-hud/hud_jump.png" alt="" draggable="false">
+          </button>
+          <button id="btn-touch-reload" class="t-btn t-reload" type="button" aria-label="تلقيم">
+            <img class="t-ico" src="/assets/ui/fps-hud/hud_reload.png" alt="" draggable="false">
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Loading Gate Overlay (only shown if starting before background preload finishes) -->
+    <div id="fps-loading" class="fps-loading-overlay hidden" role="status" aria-live="polite">
+      <div class="fps-loading-card">
+        <div class="fps-loading-kicker">AEGIS // SECTOR 9</div>
+        <h2 class="fps-loading-title">جاري تجهيز الخريطة...</h2>
+        <p id="fps-loading-sub" class="fps-loading-sub">تجهيز المجسمات والأسلحة</p>
+        <div class="fps-loading-track" aria-hidden="true">
+          <div id="fps-loading-bar" class="fps-loading-bar"></div>
+        </div>
+        <div id="fps-loading-pct" class="fps-loading-pct">0%</div>
+      </div>
+    </div>
+
+    <!-- MULTI-STEP FULLSCREEN LANDSCAPE MENU -->
+    <div id="overlay-start" class="aegis-lobby" data-step="home">
+      <div class="al-backdrop" id="al-backdrop" aria-hidden="true"></div>
+      <div class="al-vignette" aria-hidden="true"></div>
+
+      <!-- Hidden hooks kept silently for game.js compatibility -->
+      <span id="asset-status" class="al-hidden" aria-hidden="true"></span>
+      <span id="high-score-line" class="al-hidden" aria-hidden="true"></span>
+      <span id="lan-lobby-url" class="al-hidden" aria-hidden="true"></span>
+      <div class="al-hidden" aria-hidden="true">
+        <button type="button" class="lan-tab" data-playmode="solo">solo</button>
+        <button type="button" class="lan-tab" data-playmode="pvp">pvp</button>
+      </div>
+
+      <!-- Top Bar -->
+      <header class="al-topbar">
+        <div class="al-topbar-start">
+          <button id="btn-step-back" class="al-icon-btn al-back-btn al-hidden" type="button">← رجوع</button>
+          <div class="al-brand">
+            <div class="al-brand-text">
+              <h1 class="al-brand-title">إيجيس</h1>
+            </div>
+          </div>
+        </div>
+
+        <div class="al-top-actions">
+          <button id="btn-install-app" class="al-icon-btn al-hidden" type="button" title="تثبيت التطبيق">↓ تثبيت</button>
+          <button id="btn-fullscreen" class="al-icon-btn al-fs-btn" type="button" title="ملء الشاشة">⛶ ملء الشاشة</button>
+        </div>
+      </header>
+
+      <!-- STEP 1: HOME (Side selection rail over full-bleed background image) -->
+      <section class="al-step al-step-home" id="step-home">
+        <nav class="al-side-menu" aria-label="القائمة الرئيسية">
+          <div class="al-name-bar">
+            <label for="home-name-input">الاسم</label>
+            <input id="home-name-input" class="al-input al-home-name" type="text" maxlength="18" placeholder="أدخل اسمك...">
+          </div>
+
+          <button type="button" class="al-rail-btn active" id="btn-choose-solo">
+            <span class="al-rail-ico" aria-hidden="true">◎</span>
+            <span class="al-rail-copy">
+              <strong>لعب فردي</strong>
+            </span>
+          </button>
+
+          <button type="button" class="al-rail-btn al-rail-lan" id="btn-choose-lan">
+            <span class="al-rail-ico" aria-hidden="true">⚔</span>
+            <span class="al-rail-copy">
+              <strong>شبكة محلية</strong>
+            </span>
+          </button>
+
+          <button type="button" class="al-rail-btn al-rail-settings" id="btn-open-settings">
+            <span class="al-rail-ico" aria-hidden="true">⚙</span>
+            <span class="al-rail-copy">
+              <strong>الإعدادات</strong>
+            </span>
+          </button>
+        </nav>
+
+        <div class="al-home-spacer" aria-hidden="true"></div>
+      </section>
+
+      <!-- STEP 2A: SOLO MAP SELECTOR & DEPLOY -->
+      <section class="al-step al-step-maps" id="step-solo">
+        <div class="al-step-head">
+          <div>
+            <span class="al-eyebrow">اختر الخريطة</span>
+            <h2 class="al-step-title" id="al-map-title">الشلال</h2>
+          </div>
+          <div class="al-seg al-solo-mode-inline" id="al-solo-mode-seg">
+            <button type="button" class="al-seg-btn active" data-gamemode="survival">موجات البقاء</button>
+            <button type="button" class="al-seg-btn" data-gamemode="timed">تحدي 3 دقائق</button>
+          </div>
+        </div>
+
+        <div class="al-map-grid-lg" role="group" aria-label="اختر الخريطة">
+          <button type="button" class="map-btn al-map-card-lg active" data-map="meadow">
+            <img src="/img/fps-map-meadow.webp" alt="الشلال" draggable="false">
+            <span class="al-mc-meta"><strong>الشلال</strong></span>
+          </button>
+          <button type="button" class="map-btn al-map-card-lg" data-map="guardian_full">
+            <img src="/img/fps-map-guardian.webp" alt="جارديان" draggable="false">
+            <span class="al-mc-meta"><strong>جارديان</strong></span>
+          </button>
+          <button type="button" class="map-btn al-map-card-lg" data-map="haven">
+            <img src="/img/fps-map-haven.webp" alt="هيفن" draggable="false">
+            <span class="al-mc-meta"><strong>هيفن</strong></span>
+          </button>
+          <button type="button" class="map-btn al-map-card-lg" data-map="arena">
+            <img src="/img/fps-map-arena.webp" alt="أرينا" draggable="false">
+            <span class="al-mc-meta"><strong>أرينا</strong></span>
+          </button>
+          <button type="button" class="map-btn al-map-card-lg" data-map="blockout">
+            <img src="/img/fps-map-blockout.webp?v=2" alt="بلوك أوت" draggable="false">
+            <span class="al-mc-meta"><strong>بلوك أوت</strong></span>
+          </button>
+        </div>
+
+        <div class="al-step-footer">
+          <p class="al-map-desc-line" id="al-map-desc">وادي واسع، جسور علوية، أبراج مراقبة ومبانٍ قابلة للدخول والاختباء.</p>
+          <button id="btn-start" class="al-deploy-btn al-deploy-inline" type="button">
+            <span>ابدأ المعركة</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- STEP 2B: LAN BROWSER -->
+      <section class="al-step al-step-lan" id="step-lan">
+        <div id="lan-controls" class="al-lan-layout">
+          <div class="al-lan-col al-lan-rooms-col">
+            <div class="al-col-head">
+              <span class="al-eyebrow">نفس الشبكة</span>
+              <h2>الغرف المتاحة</h2>
+            </div>
+            <div id="lan-rooms-list" class="al-rooms-list-lg"></div>
+          </div>
+
+          <div class="al-lan-col al-lan-action-col">
+            <div class="al-col-head">
+              <span class="al-eyebrow">انضمام أو إنشاء</span>
+              <h2>غرفة محلية</h2>
+            </div>
+
+            <div class="al-field">
+              <label class="al-field-label" for="lan-name-input">اسم المقاتل</label>
+              <input id="lan-name-input" class="al-input" type="text" maxlength="18" placeholder="أدخل اسمك...">
+            </div>
+
+            <button id="btn-lan-create" class="al-deploy-btn al-deploy-lan" type="button">
+              <span>إنشاء غرفة جديدة</span>
+            </button>
+
+            <div class="al-join-row">
+              <input id="lan-code-input" class="al-input al-code-input" type="text" maxlength="6" placeholder="الرمز" autocomplete="off">
+              <button id="btn-lan-join" class="al-ghost-action" type="button">انضمام</button>
+            </div>
+
+            <div id="lan-status-msg" class="al-status-msg" aria-live="polite"></div>
+          </div>
+        </div>
+
+        <!-- STEP 2C: ACTIVE LAN ROOM LOBBY (Shown when inside a room) -->
+        <div id="lan-lobby-card" class="al-room-layout hidden">
+          <div class="al-room-main">
+            <div class="al-room-head">
+              <div>
+                <span class="al-eyebrow" id="lan-lobby-mode">مواجهة</span>
+                <h2>غرفة <span id="lan-lobby-code" class="al-code-badge">----</span></h2>
+              </div>
+              <div class="al-seg al-lobby-mode-seg" id="lobby-mode-seg">
+                <button type="button" class="al-seg-btn active" data-lmode="pvp">مواجهة</button>
+                <button type="button" class="al-seg-btn" data-lmode="coop">تعاون</button>
+              </div>
+            </div>
+
+            <div class="al-map-grid-lg al-map-grid-lobby" role="group" aria-label="خريطة الغرفة">
+              <button type="button" class="map-btn al-map-card-lg active" data-map="meadow">
+                <img src="/img/fps-map-meadow.webp" alt="الشلال" draggable="false">
+                <span class="al-mc-meta"><strong>الشلال</strong></span>
+              </button>
+              <button type="button" class="map-btn al-map-card-lg" data-map="guardian_full">
+                <img src="/img/fps-map-guardian.webp" alt="جارديان" draggable="false">
+                <span class="al-mc-meta"><strong>جارديان</strong></span>
+              </button>
+              <button type="button" class="map-btn al-map-card-lg" data-map="haven">
+                <img src="/img/fps-map-haven.webp" alt="هيفن" draggable="false">
+                <span class="al-mc-meta"><strong>هيفن</strong></span>
+              </button>
+              <button type="button" class="map-btn al-map-card-lg" data-map="arena">
+                <img src="/img/fps-map-arena.webp" alt="أرينا" draggable="false">
+                <span class="al-mc-meta"><strong>أرينا</strong></span>
+              </button>
+              <button type="button" class="map-btn al-map-card-lg" data-map="blockout">
+                <img src="/img/fps-map-blockout.webp?v=2" alt="بلوك أوت" draggable="false">
+                <span class="al-mc-meta"><strong>بلوك أوت</strong></span>
+              </button>
+            </div>
+          </div>
+
+          <aside class="al-room-side">
+            <div class="al-col-head">
+              <h3>اللاعبون</h3>
+            </div>
+            <div id="lan-lobby-players" class="al-players-list"></div>
+
+            <div class="al-room-actions">
+              <button id="btn-lan-start" class="al-deploy-btn" type="button">ابدأ المعركة</button>
+              <button id="btn-lan-leave" class="al-leave-btn" type="button">مغادرة الغرفة</button>
+            </div>
+          </aside>
+        </div>
+      </section>
+    </div>
+
+    <!-- Settings Modal (inherits exact Halo 3 sliders from .overlay) -->
+    <div id="al-settings-modal" class="al-modal overlay hidden" role="dialog" aria-modal="true" aria-label="الإعدادات">
+      <div class="al-modal-card">
+        <div class="al-modal-head">
+          <h2>الإعدادات</h2>
+          <button id="btn-close-settings" class="al-close-btn" type="button" aria-label="إغلاق">×</button>
+        </div>
+
+        <div class="settings-list compact">
+          <div class="setting-row">
+            <span>حساسية التصويب</span>
+            <div class="range-wrap">
+              <input id="sens-slider" type="range" min="0.2" max="2.0" step="0.1" value="0.6">
+              <strong id="sens-val">0.6</strong>
+            </div>
+          </div>
+          <div class="setting-row">
+            <span>صوت الأسلحة</span>
+            <div class="range-wrap">
+              <input id="weapon-vol-slider" type="range" min="0" max="100" step="5" value="85">
+              <strong id="weapon-vol-val">85%</strong>
+            </div>
+          </div>
+          <div class="setting-row">
+            <span>كتم الصوت</span>
+            <button id="btn-mute" class="btn-ghost" type="button">الصوت: تشغيل</button>
+          </div>
+          <div class="setting-row">
+            <span>جودة الرسومات</span>
+            <div class="al-seg" id="al-gfx-seg">
+              <button type="button" class="al-seg-btn active" data-gfx="high">عالية</button>
+              <button type="button" class="al-seg-btn" data-gfx="low">أداء</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <span>تخصيص الأزرار</span>
+            <button id="btn-edit-hud" class="btn-ghost btn-hud-custom" type="button">تخصيص الأزرار</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pause Overlay -->
+    <div id="overlay-pause" class="overlay hidden">
+      <div class="panel">
+        <button id="btn-resume" class="pause-close-btn" type="button" aria-label="متابعة" title="متابعة">×</button>
+        <div class="brand-chip">إيقاف مؤقت</div>
+        <h2 class="panel-title">اللعبة متوقفة</h2>
+        <div class="settings-list compact">
+          <div class="setting-row">
+            <span>حساسية التصويب</span>
+            <div class="range-wrap">
+              <input id="sens-slider-pause" type="range" min="0.2" max="2.0" step="0.1" value="0.6">
+              <strong id="sens-val-pause">0.6</strong>
+            </div>
+          </div>
+          <div class="setting-row">
+            <span>صوت الأسلحة</span>
+            <div class="range-wrap">
+              <input id="weapon-vol-slider-pause" type="range" min="0" max="100" step="5" value="85">
+              <strong id="weapon-vol-val-pause">85%</strong>
+            </div>
+          </div>
+          <div class="setting-row" id="pause-map-row">
+            <span>الخريطة</span>
+            <div class="map-switch-row pause-map-switch">
+              <button type="button" class="map-btn active" data-map="meadow">الشلال</button>
+              <button type="button" class="map-btn" data-map="guardian_full">جارديان</button>
+              <button type="button" class="map-btn" data-map="haven">هيفن</button>
+              <button type="button" class="map-btn" data-map="arena">أرينا</button>
+              <button type="button" class="map-btn" data-map="blockout">بلوك أوت</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <span>نمط الإضاءة</span>
+            <div class="al-seg" id="pause-lighting-seg">
+              <button type="button" class="al-seg-btn active" data-lighting="guardian_h3">جارديان H3</button>
+              <button type="button" class="al-seg-btn" data-lighting="classic">كلاسيكي</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <span>التحكم والصوت</span>
+            <div class="seg-row">
+              <button id="btn-edit-hud-pause" class="btn-ghost btn-hud-custom" type="button">تخصيص الأزرار</button>
+              <button id="btn-mute-pause" class="btn-ghost" type="button">الصوت: تشغيل</button>
+              <button id="btn-fullscreen-pause" class="btn-ghost" type="button">ملء الشاشة</button>
+            </div>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button id="btn-exit-pause" class="btn-secondary btn-exit-danger" type="button">العودة للّوبي</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Game Over / Victory Overlay -->
+    <div id="overlay-gameover" class="overlay hidden">
+      <div class="panel panel-gameover">
+        <div class="go-eyebrow-wrap">
+          <span class="go-hud-line go-hud-line-r" aria-hidden="true"></span>
+          <div class="go-eyebrow-pill">
+            <svg class="go-warn-ico" viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M12 2.4 1.8 20.4a1.2 1.2 0 0 0 1.04 1.8h18.32a1.2 1.2 0 0 0 1.04-1.8L12 2.4Zm1 15.6h-2v-2h2v2Zm0-4h-2V9h2v5Z"/></svg>
+            <span id="go-eyebrow" class="danger-chip-txt">انتهت المعركة</span>
+          </div>
+          <span class="go-hud-line go-hud-line-l" aria-hidden="true"></span>
+        </div>
+        <h2 id="go-title" class="panel-title danger-txt">انقطع الاتصال</h2>
+        <div class="summary-grid">
+          <div class="sum-box"><span class="label">النقاط</span><div class="sum-val-row"><span id="go-score" class="sum-val">0</span></div></div>
+          <div class="sum-box sum-box-best"><span class="label">الأفضل</span><div class="sum-val-row"><span id="go-best" class="sum-val accent">0</span></div></div>
+          <div class="sum-box"><span class="label">الموجة</span><div class="sum-val-row"><span id="go-wave" class="sum-val">1</span></div></div>
+          <div class="sum-box"><span class="label">القتل</span><div class="sum-val-row"><span id="go-kills" class="sum-val">0</span></div></div>
+          <div class="sum-box"><span class="label">إصابات الرأس</span><div class="sum-val-row"><span id="go-headshots" class="sum-val">0</span></div></div>
+          <div class="sum-box"><span class="label">الدقة</span><div class="sum-val-row"><span id="go-accuracy" class="sum-val">0%</span></div></div>
+        </div>
+        <div class="btn-row go-btn-row">
+          <button id="btn-retry" class="btn-primary" type="button">العب مرة أخرى</button>
+          <button id="btn-home-over" class="btn-secondary" type="button">العودة للّوبي</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Custom HUD Placement Editor Toolbar -->
+    <div id="hud-editor-bar" class="hud-editor-bar hidden" dir="rtl">
+      <div class="he-top">
+        <span class="he-title">اسحب الأزرار لتغيير مكانها</span>
+      </div>
+      <div class="he-sliders">
+        <div class="he-scale">
+          <span>الحجم</span>
+          <input id="hud-scale-slider" type="range" min="0.7" max="1.4" step="0.05" value="1">
+          <strong id="hud-scale-val">100%</strong>
+        </div>
+        <div class="he-scale">
+          <span>الشفافية</span>
+          <input id="hud-opacity-slider" type="range" min="0.25" max="1" step="0.05" value="1">
+          <strong id="hud-opacity-val">100%</strong>
+        </div>
+      </div>
+      <div class="he-actions">
+        <button id="btn-hud-save" class="he-btn he-save" type="button">حفظ</button>
+        <button id="btn-hud-reset" class="he-btn he-reset" type="button">افتراضي</button>
+        <button id="btn-hud-cancel" class="he-btn he-cancel" type="button">إلغاء</button>
+      </div>
+    </div>
+
+    <!-- Portrait Orientation Guard -->
+    <div id="rotate-guard" class="rotate-guard" role="alert">
+      <div class="rg-card">
+        <div class="rg-phone" aria-hidden="true"></div>
+        <h2>أدر الجهاز للوضع الأفقي</h2>
+        <p>تم تصميم إيجيس FPS للعمل بملء الشاشة وفي الوضع الأفقي (Landscape).</p>
+        <button id="btn-rotate-fullscreen" class="al-deploy-btn" type="button">
+          <span>تفعيل ملء الشاشة</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/vendor/three.min.js"></script>
+  <script src="/vendor/GLTFLoader.js"></script>
+  <script src="/audio.js?v=12"></script>
+  <script src="/guardianLighting.js?v=3"></script>
+  <script src="/game.js?v=126"></script>
+  <script src="/lobby.js?v=11"></script>
+</body>
+</html>

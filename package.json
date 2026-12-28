@@ -1,0 +1,16 @@
+{
+  "name": "aegis-fps",
+  "version": "1.0.0",
+  "description": "AEGIS // Sector 9 — Independent 3D Sci-Fi FPS (Solo, LAN PvP & Co-op)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "build:apk": "bash ./android-app/build-apk.sh",
+    "install:apk": "adb install --no-incremental -r ./aegis-fps.apk",
+    "deploy:apk": "npm run build:apk && npm run install:apk && adb shell am start -n com.aegis.fps/.MainActivity"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "license": "MIT"
+}
