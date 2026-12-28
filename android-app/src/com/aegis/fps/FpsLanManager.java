@@ -340,6 +340,7 @@ public class FpsLanManager {
                     }
                     JSONObject out = new JSONObject();
                     out.put("type", "fps_state");
+                    if (msg.has("t")) out.put("t", msg.optDouble("t", 0));
                     out.put("id", ref.playerId);
                     out.put("x", msg.optDouble("x", 0));
                     out.put("y", msg.optDouble("y", 0));

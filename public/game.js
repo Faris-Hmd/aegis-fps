@@ -5919,6 +5919,7 @@
           }
           rp.prevPos.copy(rp.targetPos);
           rp.targetPos.set(nextX, nextY, nextZ);
+          this._pushSnapshot(rp, Number.isFinite(msg.t) ? msg.t : nowPerf, nowPerf);
           if (!rp.hasReceivedState) {
             rp.group.position.copy(rp.targetPos);
             rp.prevPos.copy(rp.targetPos);
@@ -6034,6 +6035,7 @@
               const footY = sp.y - PLAYER_HEIGHT;
               rp.targetPos.set(sp.x, footY, sp.z);
               rp.prevPos.set(sp.x, footY, sp.z);
+              rp.snaps = [];
               rp.group.position.set(sp.x, footY, sp.z);
               rp.hasReceivedState = false;
               rp.killedAt = 0;
@@ -6082,6 +6084,37 @@
       this.showWaveBanner('ELIMINATED', killerName ? `BY ${killerName} · RESPAWNING IN 3s` : 'RESPAWNING IN 3s');
     }
 
+    // Remote players are drawn INTERP_MS in the past, between two real positions,
+    // timed by the sender's clock so uneven packet arrival does not show as jumps.
+    _pushSnapshot(rp, t, now) {
+      const d = now - t;
+      const last = rp.snaps && rp.snaps[rp.snaps.length - 1];
+      const p = rp.targetPos;
+      // Reset after a reload, long stall or teleport
+      if (!last || t <= last.t || t - last.t > 500 || Math.hypot(p.x - last.x, p.y - last.y, p.z - last.z) > 8) {
+        rp.snaps = [];
+        rp.clockOffset = d;
+      } else {
+        // Track the fastest delivery seen; creep upward to absorb clock drift
+        rp.clockOffset = Math.min(d, rp.clockOffset + 0.5);
+      }
+      rp.snaps.push({ t, x: p.x, y: p.y, z: p.z });
+      if (rp.snaps.length > 30) rp.snaps.shift();
+    }
+
+    _sampleSnapshots(rp, now, out) {
+      const s = rp.snaps;
+      const rt = now - rp.clockOffset - 100; // INTERP_MS
+      let i = s.length - 1;
+      while (i > 0 && s[i - 1].t > rt) i--;
+      const b = s[i];
+      const a = s[i - 1] || b;
+      if (a === b) return out.set(b.x, b.y, b.z);
+      // Allow up to 50 ms of prediction if a packet is late
+      const k = Math.max(0, (Math.min(rt, b.t + 50) - a.t) / (b.t - a.t));
+      return out.set(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k);
+    }
+
     updateRemotePlayers(dt) {
       for (const rp of this.remotePlayers.values()) {
         if (!rp || !rp.group) continue;
@@ -6096,18 +6129,10 @@
         const prevY = rp.group.position.y;
         const oldX = rp.group.position.x;
         const oldZ = rp.group.position.z;
-        const gapSq = rp.group.position.distanceToSquared(rp.targetPos);
-        if (gapSq > 64) {
-          rp.group.position.copy(rp.targetPos);
+        if (rp.snaps && rp.snaps.length) {
+          this._sampleSnapshots(rp, performance.now(), rp.group.position);
         } else {
-          // Predict smoothly between packets (up to 140ms) to eliminate Wi-Fi step/stutter
-          const sincePkt = rp.lastStateAt ? Math.min(0.14, Math.max(0, (performance.now() - rp.lastStateAt) / 1000)) : 0;
-          const goal = this._tmpVecA.copy(rp.targetPos);
-          if (rp.targetVel) {
-            goal.addScaledVector(rp.targetVel, sincePkt);
-          }
-          const posAlpha = 1 - Math.exp(-10.5 * dt);
-          rp.group.position.lerp(goal, posAlpha);
+          rp.group.position.copy(rp.targetPos);
         }
         const dx = rp.group.position.x - oldX;
         const dz = rp.group.position.z - oldZ;
@@ -8365,11 +8390,12 @@
 
       if (this.lan.room) {
         this.lan.sendAccum += dt;
-        if (this.lan.sendAccum >= 0.04) {
-          this.lan.sendAccum = 0;
+        if (this.lan.sendAccum >= 1 / 30) {
+          this.lan.sendAccum %= 1 / 30; // keep the remainder so the rate stays 30 Hz
           const isShootingPose = this.mouseDown || this.touchFireHeld || (this.animTime - (this.lastFireActionTime || -99) < 0.55);
           this.sendLan({
             type: 'fps_state',
+            t: Math.round(performance.now()), // sender's clock, for smooth playback
             x: Number(p.pos.x.toFixed(2)),
             y: Number(p.pos.y.toFixed(2)),
             z: Number(p.pos.z.toFixed(2)),
