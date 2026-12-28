@@ -269,7 +269,7 @@ function createServer(port = PORT, host = HOST) {
     });
 
     ws.on('close', () => {
-      fpsLan.leave(ws);
+      fpsLan.disconnect(ws);
     });
   });
 
