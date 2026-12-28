@@ -5447,7 +5447,10 @@
             onOpenCb();
             return;
           }
-          if (this.lan.autoJoin) {
+          if (this.lan.room && this.lan.token) {
+            this.setLanStatus('');
+            this.sendLan({ type: 'fps_rejoin', code: this.lan.room.code, playerId: this.lan.playerId, token: this.lan.token });
+          } else if (this.lan.autoJoin) {
             this.sendLan({
               type: 'fps_join_or_create',
               code: this.lan.autoJoin.code,
@@ -5774,6 +5777,7 @@
           break;
         case 'fps_joined':
           this.lan.playerId = msg.playerId;
+          this.lan.token = msg.token;
           this.lan.room = msg.room;
           this.playMode = msg.room.mode;
           this.setLanStatus('');
@@ -5787,6 +5791,12 @@
         case 'fps_player_left': {
           const prevHostId = this.lan.room ? this.lan.room.hostId : null;
           this.lan.room = msg.room;
+          // Match ended while we were disconnected
+          if (prevHostId && !msg.room.started && (this.mode === 'playing' || this.mode === 'paused')) {
+            this.clearRemotePlayers();
+            this.hudLanPill?.classList.add('hidden');
+            this.goToWelcome();
+          }
           if (msg.type === 'fps_player_left') {
             if (msg.hostChanged || (prevHostId && prevHostId !== msg.room.hostId)) {
               const iAmNewHost = msg.room.hostId === this.lan.playerId;
@@ -5852,6 +5862,8 @@
             .then(() => {
               if (this.disposed) return;
               this._setLoadingOverlay(false);
+              // Host may have returned everyone to the lobby while the map was loading
+              if (!this.lan.room || !this.lan.room.started) return;
               this.startGame(me ? me.spawnIdx : 0);
               const activeRoom = this.lan.room || msg.room;
               this.syncRemotePlayersFromRoom(activeRoom);
@@ -7674,7 +7686,11 @@
         }
       });
       this.addListener(document.getElementById('btn-retry'), 'click', () => this.startGameWhenReady());
-      this.addListener(document.getElementById('btn-home-over'), 'click', () => this.goToWelcome());
+      this.addListener(document.getElementById('btn-home-over'), 'click', () => {
+        if (this.lan.room && this.lan.room.hostId === this.lan.playerId) this.sendLan({ type: 'fps_return_lobby' });
+        this.goToWelcome();
+        this.renderLanLobby();
+      });
       this.addListener(document.getElementById('btn-pause-hud'), 'click', () => this.pauseGame());
 
       this.addListener(this.equipPrompt, 'click', (e) => {
