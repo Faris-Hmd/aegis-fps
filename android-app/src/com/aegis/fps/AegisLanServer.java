@@ -374,7 +374,7 @@ public class AegisLanServer {
             }
         } finally {
             clients.remove(client);
-            fpsLan.leave(client);
+            fpsLan.disconnect(client);
             client.close();
         }
     }

@@ -1,6 +1,7 @@
 package com.aegis.fps;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -11,14 +12,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class FpsLanManager {
     private static final String ROOM_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private static final int MAX_PLAYERS = 8;
+    private static final long RECONNECT_GRACE_MS = 30000;
     private static final int[] SPREAD_ORDER = {0, 4, 2, 6, 1, 5, 3, 7};
     private static final Set<String> VALID_MAPS = new HashSet<>(Arrays.asList("meadow", "guardian", "guardian_full", "haven", "arena", "blockout"));
 
@@ -28,7 +32,9 @@ public class FpsLanManager {
 
     private static class FpsPlayer {
         String id;
-        ClientSession ws;
+        ClientSession ws; // null while the player is disconnected
+        final String token = UUID.randomUUID().toString();
+        ScheduledFuture<?> dropTimer;
         String name;
         int colorIdx;
         int spawnIdx;
@@ -191,6 +197,7 @@ public class FpsLanManager {
                     JSONObject res = new JSONObject();
                     res.put("type", "fps_joined");
                     res.put("playerId", playerId);
+                    res.put("token", p.token);
                     res.put("room", serializeRoom(room));
                     send(ws, res);
                     return true;
@@ -232,6 +239,7 @@ public class FpsLanManager {
                     JSONObject joined = new JSONObject();
                     joined.put("type", "fps_joined");
                     joined.put("playerId", playerId);
+                    joined.put("token", p.token);
                     joined.put("room", ser);
                     send(ws, joined);
 
@@ -252,13 +260,26 @@ public class FpsLanManager {
                 }
                 case "fps_room_sync": {
                     ClientRef ref = clientRoom.get(ws);
-                    if (ref == null) return true;
-                    FpsRoom room = rooms.get(ref.code);
-                    if (room == null) return true;
-                    JSONObject res = new JSONObject();
-                    res.put("type", "fps_room_state");
-                    res.put("room", serializeRoom(room));
-                    send(ws, res);
+                    FpsRoom room = ref != null ? rooms.get(ref.code) : null;
+                    if (room == null) sendRoomEnded(ws);
+                    else sendRoomState(ws, room);
+                    return true;
+                }
+                case "fps_rejoin": {
+                    FpsRoom room = rooms.get(msg.optString("code", ""));
+                    FpsPlayer p = room != null ? room.players.get(msg.optString("playerId", "")) : null;
+                    if (p == null || !p.token.equals(msg.optString("token", ""))) {
+                        sendRoomEnded(ws);
+                        return true;
+                    }
+                    if (p.ws != ws) {
+                        leave(ws);
+                        cancelDrop(p);
+                        if (p.ws != null) clientRoom.remove(p.ws); // old socket not yet seen as closed
+                        p.ws = ws;
+                        clientRoom.put(ws, new ClientRef(room.code, p.id));
+                    }
+                    sendRoomState(ws, room);
                     return true;
                 }
                 case "fps_settings": {
@@ -440,7 +461,28 @@ public class FpsLanManager {
                     broadcast(room, out, ws);
                     return true;
                 }
-                case "fps_close":
+                case "fps_close": {
+                    ClientRef ref = clientRoom.get(ws);
+                    if (ref == null) return true;
+                    FpsRoom room = rooms.get(ref.code);
+                    if (room == null) return true;
+                    if (!room.hostId.equals(ref.playerId)) {
+                        leave(ws);
+                        return true;
+                    }
+                    FpsPlayer host = room.players.get(ref.playerId);
+                    JSONObject out = new JSONObject();
+                    out.put("type", "fps_room_closed");
+                    out.put("code", room.code);
+                    out.put("reason", host != null ? "أغلق المضيف (" + host.name + ") الغرفة" : "تم إغلاق الغرفة");
+                    broadcast(room, out, null);
+                    for (FpsPlayer pl : room.players.values()) {
+                        cancelDrop(pl);
+                        if (pl.ws != null) clientRoom.remove(pl.ws);
+                    }
+                    rooms.remove(room.code);
+                    return true;
+                }
                 case "fps_leave":
                     leave(ws);
                     return true;
@@ -480,39 +522,73 @@ public class FpsLanManager {
         } catch (Exception ignored) {}
     }
 
-    public synchronized void leave(ClientSession ws) {
+    private void sendRoomState(ClientSession ws, FpsRoom room) throws JSONException {
+        JSONObject res = new JSONObject();
+        res.put("type", "fps_room_state");
+        res.put("room", serializeRoom(room));
+        send(ws, res);
+    }
+
+    private void sendRoomEnded(ClientSession ws) throws JSONException {
+        JSONObject res = new JSONObject();
+        res.put("type", "fps_room_closed");
+        res.put("reason", "انتهت الغرفة");
+        send(ws, res);
+    }
+
+    private static void cancelDrop(FpsPlayer p) {
+        if (p.dropTimer != null) p.dropTimer.cancel(false);
+        p.dropTimer = null;
+    }
+
+    // Socket dropped (screen lock, app switch, Wi-Fi blip): keep the seat for a while.
+    public synchronized void disconnect(ClientSession ws) {
         ClientRef ref = clientRoom.remove(ws);
         if (ref == null) return;
         FpsRoom room = rooms.get(ref.code);
-        if (room == null) return;
-        FpsPlayer leaving = room.players.remove(ref.playerId);
-        String leftName = leaving != null ? leaving.name : "لاعب";
+        FpsPlayer p = room != null ? room.players.get(ref.playerId) : null;
+        if (p == null || p.ws != ws) return;
+        p.ws = null;
+        p.dropTimer = scheduler.schedule(() -> dropIfStillGone(ref.code, p), RECONNECT_GRACE_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private synchronized void dropIfStillGone(String code, FpsPlayer p) {
+        // The player may have rejoined while this task was waiting for the lock
+        if (p.ws == null) remove(code, p.id);
+    }
+
+    // Deliberate leave.
+    public synchronized void leave(ClientSession ws) {
+        ClientRef ref = clientRoom.remove(ws);
+        if (ref != null) remove(ref.code, ref.playerId);
+    }
+
+    private void remove(String code, String playerId) {
+        FpsRoom room = rooms.get(code);
+        FpsPlayer leaving = room != null ? room.players.remove(playerId) : null;
+        if (leaving == null) return;
+        cancelDrop(leaving);
         if (room.players.isEmpty()) {
-            rooms.remove(ref.code);
+            rooms.remove(code);
             return;
         }
-        if (room.hostId.equals(ref.playerId)) {
-            try {
-                JSONObject out = new JSONObject();
-                out.put("type", "fps_room_closed");
-                out.put("code", room.code);
-                out.put("reason", "غادر المضيف (" + leftName + ") — تم إغلاق الغرفة");
-                broadcast(room, out, null);
-            } catch (Exception ignored) {}
+        // If the host left, hand the room to another player instead of closing it
+        boolean hostChanged = room.hostId.equals(playerId);
+        if (hostChanged) {
+            FpsPlayer next = null;
             for (FpsPlayer pl : room.players.values()) {
-                if (pl.ws != null) clientRoom.remove(pl.ws);
+                if (next == null || (next.ws == null && pl.ws != null)) next = pl;
             }
-            rooms.remove(ref.code);
-            return;
+            room.hostId = next.id;
         }
         try {
             JSONObject out = new JSONObject();
             out.put("type", "fps_player_left");
-            out.put("playerId", ref.playerId);
-            out.put("leftName", leftName);
-            out.put("hostChanged", false);
+            out.put("playerId", playerId);
+            out.put("leftName", leaving.name);
+            out.put("hostChanged", hostChanged);
             out.put("newHostId", room.hostId);
-            out.put("newHostName", "");
+            out.put("newHostName", hostChanged ? room.players.get(room.hostId).name : "");
             out.put("event", "left");
             out.put("room", serializeRoom(room));
             broadcast(room, out, null);
