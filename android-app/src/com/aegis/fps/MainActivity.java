@@ -38,7 +38,6 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         // The server runs inside this app; the game opens in Chrome, because this app's own web view
         // was measured at about 30 FPS on a phone where Chrome reached 120.
@@ -102,6 +101,7 @@ public class MainActivity extends Activity {
         if (port <= 0) return;
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(gameUrl()));
         intent.putExtra(Browser.EXTRA_APPLICATION_ID, getPackageName()); // reuse the same tab every time
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); // Chrome runs as its own app, not inside this one
         intent.setPackage(CHROME);
         try {
             startActivity(intent);
@@ -117,6 +117,7 @@ public class MainActivity extends Activity {
 
     private void openInside() {
         if (port <= 0) return;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         webView = new WebView(this);
         webView.setBackgroundColor(BACKGROUND);
 
@@ -164,6 +165,7 @@ public class MainActivity extends Activity {
 
     private void closeInside() {
         if (webView == null) return;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         showLauncher();
         webView.destroy();
         webView = null;
