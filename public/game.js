@@ -683,7 +683,6 @@
 
       this.mapGroup = new THREE.Group();
       this.worldScene.add(this.mapGroup);
-      this._flashing = new Set();
       this._initFx();
 
       this.applyGraphicsSettings();
@@ -1285,48 +1284,11 @@
       this.addImpactMark(pos, normal);
     }
 
-    // The thing that was shot glows red for a moment
-    flashHit(target) {
-      if (!target || !target.group) return;
-      if (!target._flashMats || target._flashRoot !== target.group) {
-        target._flashRoot = target.group;
-        target._flashMats = [];
-        target.group.traverse((o) => {
-          const m = o.isMesh && o.material;
-          if (m && m.emissive && !target._flashMats.some((f) => f.m === m)) {
-            target._flashMats.push({ m, hex: m.emissive.getHex(), k: m.emissiveIntensity, map: m.emissiveMap });
-          }
-        });
-      }
-      for (const f of target._flashMats) {
-        f.m.emissive.setHex(0xff2414);
-        f.m.emissiveIntensity = 0.5;
-        if (f.map) f.m.emissiveMap = this._whiteTexLike(f.map);
-      }
-      target._flashT = 0.11;
-      this._flashing.add(target);
-    }
-
-    // Same encoding as the texture it stands in for, so the shader is not rebuilt
-    _whiteTexLike(tex) {
-      if (!this._whiteTex) this._whiteTex = new Map();
-      if (!this._whiteTex.has(tex.encoding)) {
-        const w = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
-        w.encoding = tex.encoding;
-        w.needsUpdate = true;
-        SHARED_TEXS.add(w);
-        this._whiteTex.set(tex.encoding, w);
-      }
-      return this._whiteTex.get(tex.encoding);
-    }
-
-    _endFlash(target) {
-      for (const f of target._flashMats) {
-        f.m.emissive.setHex(f.hex);
-        f.m.emissiveIntensity = f.k;
-        f.m.emissiveMap = f.map;
-      }
-      this._flashing.delete(target);
+    // Shot landing on a player or enemy: a small flash and sparks at that spot only
+    spawnBodyHit(pos, dir, isHead) {
+      const back = this._tmpVecB.copy(dir).negate();
+      this._spark(pos.x + back.x * 0.05, pos.y + back.y * 0.05, pos.z + back.z * 0.05, 0, 0.5, 0, 0xfff0c4, 0.1, isHead ? 0.055 : 0.04);
+      this.spawnParticles(pos, isHead ? 0xffb84d : 0xff3b30, isHead ? 14 : 10, 5, back);
     }
 
     addImpactMark(pos, normal) {
@@ -1345,7 +1307,6 @@
     }
 
     clearFx() {
-      for (const t of [...this._flashing]) this._endFlash(t);
       for (const s of [this.sparks, this.gunSparks]) { s.n = 0; s.mesh.visible = false; }
       this.impactMarks.next = 0;
       this.impactMarks.mesh.count = 0;
@@ -1353,10 +1314,6 @@
     }
 
     _updateFx(dt) {
-      for (const t of this._flashing) {
-        t._flashT -= dt;
-        if (t._flashT <= 0) this._endFlash(t);
-      }
       this._updateSparks(this.sparks, dt, this.worldCamera.position);
       this._updateSparks(this.gunSparks, dt, null);
     }
@@ -6207,8 +6164,6 @@
         case 'fps_hp_update': {
           const rp = this.remotePlayers.get(msg.playerId);
           if (rp) {
-            // Everyone in the room sees the hit; the shooter already saw it instantly
-            if (msg.hp < rp.hp && !(rp._flashT > 0)) this.flashHit(rp);
             rp.hp = typeof msg.hp === 'number' ? msg.hp : rp.hp;
             if (typeof msg.maxHp === 'number') rp.maxHp = msg.maxHp;
           }
@@ -6982,9 +6937,16 @@
             hitSet.add(rp);
             const isHead = h.object.userData.hitbox === 'head';
             const dmg = Math.round(w.damage * (isHead ? w.headMult : 1) * (this.player.boostTimer > 0 ? 1.25 : 1));
-            this.spawnParticles(h.point, isHead ? 0xffb84d : 0xff4769, isHead ? 12 : 8, 6, dir.clone().negate());
-            this.flashHit(rp);
+            this.spawnBodyHit(h.point, dir, isHead);
             this.sendLan({ type: 'fps_hit', targetId: rp.id, dmg, isHead });
+            // Killing shot: hide the body now instead of waiting for the server.
+            // If the server disagrees, updates are accepted again after 0.5 s and the player reappears.
+            rp.hp -= dmg;
+            if (rp.hp <= 0) {
+              rp.alive = false;
+              rp.group.visible = false;
+              rp.killedAt = Date.now() - 1700;
+            }
             anyHit = true;
             if (isHead) anyCrit = true;
             if (!w.pierce) { endPt = h.point.clone(); stoppedByTarget = true; break; }
@@ -7025,13 +6987,11 @@
     damageEnemy(enemy, amount, hitPoint, isHead) {
       if (enemy.hp <= 0) return;
       enemy.hp -= amount;
-      this.spawnParticles(hitPoint, isHead ? 0xffb84d : 0xff4769, isHead ? 12 : 8, 6);
-      this.flashHit(enemy);
+      this.spawnBodyHit(hitPoint, this._tmpVecA.copy(hitPoint).sub(this.worldCamera.position).normalize(), isHead);
 
       if (enemy.hp <= 0) {
         this.audio.playExplosion();
         this.spawnParticles(enemy.group.position.clone().add(new THREE.Vector3(0, 1.3, 0)), 0xff6b35, 18, 10);
-        this._endFlash(enemy);
         this.worldScene.remove(enemy.group);
         disposeObject3D(enemy.group);
         if (enemy.hudEl && enemy.hudEl.parentNode) enemy.hudEl.parentNode.removeChild(enemy.hudEl);
@@ -7619,6 +7579,11 @@
     }
 
     triggerGameOver(victory) {
+      // Tell the room before this game stops sending, or others keep seeing a frozen body
+      if (this.lan.room && this.player) {
+        const q = this.player;
+        this.sendLan({ type: 'fps_state', t: Math.round(performance.now()), x: q.pos.x, y: q.pos.y, z: q.pos.z, yaw: q.yaw, pitch: q.pitch, weaponIdx: q.weaponIdx, alive: false });
+      }
       this.mode = 'gameover';
       this.audio.stopVehicleEngine();
       this.audio.stopShieldAudio();

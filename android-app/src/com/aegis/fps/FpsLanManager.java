@@ -43,6 +43,7 @@ public class FpsLanManager {
         int hp = 100;
         int maxHp = 100;
         boolean alive = true;
+        boolean out = false; // died in a way only the player's own game knows: falling, or co-op enemies
         long lastHitAt = 0;
     }
 
@@ -142,12 +143,17 @@ public class FpsLanManager {
                 po.put("deaths", p.deaths);
                 po.put("hp", p.hp);
                 po.put("maxHp", p.maxHp);
-                po.put("alive", p.alive);
+                po.put("alive", inPlay(p));
                 players.put(po);
             }
             o.put("players", players);
         } catch (Exception ignored) {}
         return o;
+    }
+
+    // Dead by any cause, or connection lost: other players must not see a body standing there
+    private static boolean inPlay(FpsPlayer p) {
+        return p.alive && !p.out && p.ws != null;
     }
 
     private void send(ClientSession ws, JSONObject payload) {
@@ -279,7 +285,7 @@ public class FpsLanManager {
                         p.ws = ws;
                         clientRoom.put(ws, new ClientRef(room.code, p.id));
                     }
-                    sendRoomState(ws, room);
+                    broadcastRoomState(room);
                     return true;
                 }
                 case "fps_settings": {
@@ -317,6 +323,7 @@ public class FpsLanManager {
                     for (FpsPlayer p : room.players.values()) {
                         p.hp = p.maxHp;
                         p.alive = true;
+                        p.out = false;
                         p.kills = 0;
                         p.deaths = 0;
                         p.spawnIdx = SPREAD_ORDER[idx++ % SPREAD_ORDER.length];
@@ -350,15 +357,13 @@ public class FpsLanManager {
                     FpsRoom room = rooms.get(ref.code);
                     if (room == null) return true;
                     FpsPlayer p = room.players.get(ref.playerId);
-                    if (p == null) return true;
+                    if (p == null || !p.alive) return true;
                     long now = System.currentTimeMillis();
                     if (msg.has("hp") && p.alive && (now - p.lastHitAt >= 400)) {
                         int hp = msg.optInt("hp", p.hp);
                         p.hp = Math.max(0, Math.min(p.maxHp, hp));
                     }
-                    if (msg.has("alive") && (now - p.lastHitAt >= 400)) {
-                        p.alive = msg.optBoolean("alive", p.alive);
-                    }
+                    p.out = !msg.optBoolean("alive", true);
                     JSONObject out = new JSONObject();
                     out.put("type", "fps_state");
                     if (msg.has("t")) out.put("t", msg.optDouble("t", 0));
@@ -374,7 +379,7 @@ public class FpsLanManager {
                     out.put("weaponIdx", msg.optInt("weaponIdx", 0));
                     out.put("hp", p.hp);
                     out.put("maxHp", p.maxHp);
-                    out.put("alive", p.alive);
+                    out.put("alive", inPlay(p));
                     out.put("recharging", msg.optBoolean("recharging", false));
                     out.put("aiming", msg.optBoolean("aiming", false));
                     out.put("shooting", msg.optBoolean("shooting", false));
@@ -501,6 +506,7 @@ public class FpsLanManager {
         if (target == null) return;
         target.hp = target.maxHp;
         target.alive = true;
+        target.out = false;
         target.lastHitAt = 0;
 
         Set<Integer> occupied = new HashSet<>();
@@ -529,6 +535,15 @@ public class FpsLanManager {
         send(ws, res);
     }
 
+    private void broadcastRoomState(FpsRoom room) {
+        try {
+            JSONObject res = new JSONObject();
+            res.put("type", "fps_room_state");
+            res.put("room", serializeRoom(room));
+            broadcast(room, res, null);
+        } catch (JSONException ignored) {}
+    }
+
     private void sendRoomEnded(ClientSession ws) throws JSONException {
         JSONObject res = new JSONObject();
         res.put("type", "fps_room_closed");
@@ -549,6 +564,7 @@ public class FpsLanManager {
         FpsPlayer p = room != null ? room.players.get(ref.playerId) : null;
         if (p == null || p.ws != ws) return;
         p.ws = null;
+        broadcastRoomState(room);
         p.dropTimer = scheduler.schedule(() -> dropIfStillGone(ref.code, p), RECONNECT_GRACE_MS, TimeUnit.MILLISECONDS);
     }
 
