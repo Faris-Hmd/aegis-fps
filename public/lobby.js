@@ -519,6 +519,17 @@
       });
     });
 
+    // Edge smoothing is fixed when the 3D view is created, so changing it reloads the page
+    const aaOn = window.FpsMiniGame?.renderer?.getContext().getContextAttributes()?.antialias;
+    syncSeg('al-aa-seg', 'aa', aaOn ? '1' : '0');
+    document.querySelectorAll('#al-aa-seg .al-seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.classList.contains('active')) return;
+        localStorage.setItem('aegis_sector9_aa', btn.dataset.aa);
+        location.reload();
+      });
+    });
+
     // Graphics quality
     document.querySelectorAll('#al-gfx-seg .al-seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {

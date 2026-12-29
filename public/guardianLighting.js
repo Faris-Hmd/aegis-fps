@@ -43,7 +43,7 @@
       shadowBias: -0.0006,
       shadowNormalBias: 0.07,
       shadowRadius: 2.0,
-      pixelRatioCap: 1.0,
+      pixelRatioCap: 1.5,
       maxRoomLights: 2,
       useContactShadow: true,
       exposureOffset: 0.04

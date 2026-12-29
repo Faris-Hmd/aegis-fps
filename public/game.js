@@ -1,6 +1,35 @@
 (function () {
   'use strict';
 
+  // Soft shadows by default read the shadow map many times per pixel. Four blended reads look close and cost far less.
+  THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment.replace(
+    /#elif defined\( SHADOWMAP_TYPE_PCF_SOFT \)[\s\S]*?#elif defined\( SHADOWMAP_TYPE_VSM \)/,
+    `#elif defined( SHADOWMAP_TYPE_PCF_SOFT )
+      vec2 texel = vec2( 1.0 ) / shadowMapSize;
+      vec2 cell = shadowCoord.xy * shadowMapSize - 0.5;
+      vec2 f = fract( cell );
+      vec2 uv0 = ( floor( cell ) + 0.5 ) * texel;
+      shadow = mix(
+        mix( texture2DCompare( shadowMap, uv0, shadowCoord.z ), texture2DCompare( shadowMap, uv0 + vec2( texel.x, 0.0 ), shadowCoord.z ), f.x ),
+        mix( texture2DCompare( shadowMap, uv0 + vec2( 0.0, texel.y ), shadowCoord.z ), texture2DCompare( shadowMap, uv0 + texel, shadowCoord.z ), f.x ),
+        f.y );
+    #elif defined( SHADOWMAP_TYPE_VSM )`
+  );
+
+  // Edge smoothing (4x) is one of the most expensive settings on Intel built-in graphics, so it starts off there
+  function wantsAntialias(quality) {
+    const saved = localStorage.getItem('aegis_sector9_aa');
+    if (saved === '1' || saved === '0') return saved === '1';
+    if (quality !== 'high') return false;
+    try {
+      const gl = document.createElement('canvas').getContext('webgl');
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const name = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      return !/intel/i.test(name);
+    } catch (_) { return true; }
+  }
+
   const STORAGE_KEY_BEST = 'aegis_sector9_best_score';
   const STORAGE_KEY_SENS = 'aegis_sector9_sens_v2';
   const STORAGE_KEY_MAP = 'aegis_sector9_map';
@@ -131,18 +160,21 @@
     blockoutMap: '/assets/maps/level_blockout.glb?v=1',
     watchtowerHd: '/assets/models/buildings/scifi_watchtower.glb',
     catwalkHd: '/assets/models/buildings/scifi_catwalk_bridge.glb',
-    drone: '/assets/mint_cc0/hover_drone_mint.glb',
+    drone: '/assets/lod/drone.glb',
     spider: '/assets/models/characters/spider_walker_hd.glb',
-    ammoPod: '/assets/mint_cc0/pickup_ammo_mint.glb',
-    healthPod: '/assets/mint_cc0/pickup_medkit_mint.glb',
-    shieldPod: '/assets/mint_cc0/pickup_shield_mint.glb',
-    boostPod: '/assets/mint_cc0/pickup_core_mint.glb',
+    ammoPod: '/assets/lod/pickup_ammo.glb',
+    healthPod: '/assets/lod/pickup_medkit.glb',
+    shieldPod: '/assets/lod/pickup_shield.glb',
+    boostPod: '/assets/lod/pickup_core.glb',
     blaster: '/assets/weapons/halo_battle_rifle.glb',
     shotgun: '/assets/weapons/halo_shotgun.glb',
     railgun: '/assets/weapons/halo_sniper_rifle.glb',
+    // Light copies for weapons on the ground and in other players' hands
+    blasterLod: '/assets/lod/rifle.glb',
+    shotgunLod: '/assets/lod/shotgun.glb',
+    railgunLod: '/assets/lod/sniper.glb',
     turret: '/models/fps/laser-turret.glb',
-    masterChiefAnim: '/assets/models/characters/spartan_reach_optimized.glb',
-    masterChief: '/assets/models/characters/master_chief_mkv.glb',
+    masterChiefAnim: '/assets/lod/soldier.glb',
     spartanRig: '/assets/models/characters/tactical_trooper_rigged.glb',
     coverHeavy: '/assets/mint_cc0/concrete_barrier_mint.glb',
     coverJersey: '/assets/mint_cc0/concrete_barrier_mint.glb',
@@ -611,7 +643,7 @@
         const attempts = [
           () => new THREE.WebGLRenderer({
             canvas: this.canvas,
-            antialias: this.gfxQuality === 'high',
+            antialias: wantsAntialias(this.gfxQuality),
             powerPreference: 'high-performance',
             failIfMajorPerformanceCaveat: false
           }),
@@ -655,16 +687,14 @@
       this.weaponScene.add(this.weaponCamera);
 
       // Studio 3-point viewmodel lighting + dedicated PMREM environment so metallic 1P weapons read as rich gunmetal
-      this.weaponScene.add(new THREE.HemisphereLight(0xf2e8dc, 0x5c534a, 0.90));
+      this.weaponScene.add(new THREE.HemisphereLight(0xf2e8dc, 0x5c534a, 1.05));
       const vmKey = new THREE.DirectionalLight(0xffe6c8, 1.25);
       vmKey.position.set(2.0, 2.6, 2.4);
       this.weaponScene.add(vmKey);
       const vmRim = new THREE.DirectionalLight(0xc2d8f8, 0.72);
       vmRim.position.set(-2.2, 1.2, -1.2);
       this.weaponScene.add(vmRim);
-      const vmFill = new THREE.DirectionalLight(0xd8e2ee, 0.35);
-      vmFill.position.set(-1.6, -0.3, 2.6);
-      this.weaponScene.add(vmFill);
+      this._vmRim = vmRim;
       this._setupWeaponEnvironment();
 
       this.weaponGroup = new THREE.Group();
@@ -716,6 +746,9 @@
         shieldPod: null,
         boostPod: null,
         blaster: null,
+        blasterLod: null,
+        shotgunLod: null,
+        railgunLod: null,
         shotgun: null,
         railgun: null,
         turret: null,
@@ -842,12 +875,13 @@
 
     applyGraphicsSettings() {
       const isHigh = this.gfxQuality === 'high';
-      document.documentElement.classList.toggle('gfx-low', !isHigh);
       this._autoRes = null;
+      if (this._vmRim) this._vmRim.visible = isHigh;
+      if (this.muzzleLight) this.muzzleLight.visible = isHigh;
       if (window.GuardianLighting) {
         window.GuardianLighting.applyRendererConfig(this.renderer, this.gfxQuality, this.lightingPreset);
       } else {
-        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isHigh ? 1.5 : 1.0));
+        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
         this.renderer.shadowMap.enabled = isHigh;
         this.renderer.shadowMap.autoUpdate = false;
         this.renderer.shadowMap.needsUpdate = true;
@@ -861,22 +895,22 @@
       });
     }
 
-    // Performance tier: per-vertex Lambert instead of per-pixel PBR on the Block Out map
+    // Block Out rock is fully matte, so Phong with the same textures looks nearly identical to PBR at a much lower cost.
+    // Struggling phones drop to per-vertex lighting as the last step of automatic quality.
     applyMapMaterialTier() {
-      const low = this.gfxQuality === 'low';
+      const flat = Boolean(this._autoRes && this._autoRes.step >= 3);
       for (const m of this._blockoutMeshes || []) {
         if (!m.material || Array.isArray(m.material)) continue;
-        if (!m.userData.hiMat) m.userData.hiMat = m.material;
-        const hi = m.userData.hiMat;
-        if (low && !m.userData.loMat) {
-          m.userData.loMat = new THREE.MeshLambertMaterial({
-            name: hi.name,
-            color: hi.color, map: hi.map, vertexColors: hi.vertexColors, side: hi.side,
-            transparent: hi.transparent, opacity: hi.opacity, alphaTest: hi.alphaTest,
-            emissive: hi.emissive, emissiveMap: hi.emissiveMap
-          });
+        const d = m.userData;
+        if (!d.srcMat) d.srcMat = m.material;
+        const src = d.srcMat;
+        const base = { name: src.name, map: src.map, vertexColors: src.vertexColors, side: src.side };
+        if (!d.phong) {
+          d.phong = new THREE.MeshPhongMaterial({ ...base, normalMap: src.normalMap, normalScale: src.normalScale, specular: 0x000000, shininess: 1 });
+          d.phong.color.copy(src.color).multiplyScalar(1.12); // stands in for the faint sky reflection PBR added
         }
-        m.material = low ? m.userData.loMat : hi;
+        if (flat && !d.lambert) d.lambert = new THREE.MeshLambertMaterial({ ...base, color: d.phong.color });
+        m.material = flat ? d.lambert : d.phong;
       }
     }
 
@@ -893,11 +927,12 @@
       this._autoResSince = now;
       this._autoResFrames = 0;
       if (elapsed > 1600) return; // tab was hidden or a one-off stall
-      const scales = [1, 0.85, 0.7, 0.6];
+      const scales = [1, 0.85, 0.72, 0.72];
       const set = (step) => {
         a.step = step;
         a.slow = a.good = 0;
-        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1) * scales[step]);
+        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5) * scales[step]);
+        this.applyMapMaterialTier();
       };
       if (a.hold > 0) { a.hold -= 1; return; }
       if (fps < 55) { a.slow += 1; a.good = 0; } else { a.good += 1; a.slow = 0; }
@@ -915,8 +950,11 @@
       }
     }
 
-    // GPU time per frame, where the browser exposes it (only while the counter is on)
+    // GPU time, sampled on 1 frame in 20 and never on phones: reading it can stall the frame
     _gpuTimer(begin) {
+      if (begin && (this._gpuTick = (this._gpuTick || 0) + 1) % 20 !== 0) return;
+      if (this._isPhone === undefined) this._isPhone = /Android|iPhone|iPad|iPod|AegisFpsApk/i.test(navigator.userAgent);
+      if (this._isPhone) return;
       const gl = this.renderer.getContext();
       if (this._gpuExt === undefined) {
         this._gpuExt = gl.createQuery ? gl.getExtension('EXT_disjoint_timer_query_webgl2') : null;
@@ -928,7 +966,7 @@
           if (!gl.getQueryParameter(this._gpuQuery, gl.QUERY_RESULT_AVAILABLE)) return;
           if (!gl.getParameter(ext.GPU_DISJOINT_EXT)) {
             const ms = gl.getQueryParameter(this._gpuQuery, gl.QUERY_RESULT) / 1e6;
-            this._gpuMs = this._gpuMs === undefined ? ms : this._gpuMs * 0.9 + ms * 0.1;
+            this._gpuMs = this._gpuMs === undefined ? ms : this._gpuMs * 0.7 + ms * 0.3;
           }
         } else {
           this._gpuQuery = gl.createQuery();
@@ -1231,7 +1269,7 @@
       // Dark hole, pale chipped rim, soot
       g.addColorStop(0, 'rgba(4,3,3,1)');
       g.addColorStop(0.3, 'rgba(8,6,5,0.98)');
-      g.addColorStop(0.42, 'rgba(150,128,104,0.35)');
+      g.addColorStop(0.42, 'rgba(70,56,44,0.45)');
       g.addColorStop(0.58, 'rgba(30,22,17,0.5)');
       g.addColorStop(1, 'rgba(20,15,12,0)');
       cx.fillStyle = g;
@@ -1294,7 +1332,7 @@
       o.lookAt(o.position.x + normal.x, o.position.y + normal.y, o.position.z + normal.z);
       o.rotateZ(Math.random() * 6.28);
       // Slightly larger far away, so it stays visible to the shooter
-      o.scale.setScalar((0.5 + Math.random() * 0.25) * Math.min(3, Math.max(1, pos.distanceTo(this.worldCamera.position) / 9)));
+      o.scale.setScalar((0.2 + Math.random() * 0.06) * Math.min(2, Math.max(1, pos.distanceTo(this.worldCamera.position) / 10)));
       o.updateMatrix();
       m.mesh.setMatrixAt(m.next, o.matrix);
       m.mesh.instanceMatrix.needsUpdate = true;
@@ -1677,6 +1715,7 @@
         // Keep the model's own gunmetal textures; only lift the exposure evenly so detail stays readable
         if (mat.color) mat.color.setScalar(1.6);
         mat.metalness = 0.88;
+        mat.side = THREE.FrontSide; // the hidden inner faces cost as much as the visible ones
         mat.envMapIntensity = isViewmodel ? 1.5 : 1.2;
         const texKeys = ['map', 'normalMap', 'metalnessMap', 'roughnessMap', 'emissiveMap'];
         for (const k of texKeys) {
@@ -1796,7 +1835,6 @@
       // Priority 1: Player rigs, enemies, pickups, weapons
       const p1Specs = [
         ['masterChiefAnim', AVAILABLE_GLBS.masterChiefAnim, 'gltf', () => this._upgradePlayerAvatars()],
-        ['masterChief', AVAILABLE_GLBS.masterChief, 'model', () => this._upgradePlayerAvatars()],
         ['spartanRig', AVAILABLE_GLBS.spartanRig, 'model', () => this._upgradePlayerAvatars()],
         ['drone', AVAILABLE_GLBS.drone, 'model', null],
         ['spider', AVAILABLE_GLBS.spider, 'model', null],
@@ -1804,9 +1842,12 @@
         ['healthPod', AVAILABLE_GLBS.healthPod, 'model', () => this._upgradeAmmoPickups()],
         ['shieldPod', AVAILABLE_GLBS.shieldPod, 'model', () => this._upgradeAmmoPickups()],
         ['boostPod', AVAILABLE_GLBS.boostPod, 'model', () => this._upgradeAmmoPickups()],
-        ['blaster', AVAILABLE_GLBS.blaster, 'model', () => { this.attachBlasterGLB(); this._upgradeWeaponPickups(); this._upgradePlayerAvatars(); }],
-        ['shotgun', AVAILABLE_GLBS.shotgun, 'model', () => { this.attachBlasterGLB(); this._upgradeWeaponPickups(); this._upgradePlayerAvatars(); }],
-        ['railgun', AVAILABLE_GLBS.railgun, 'model', () => { this.attachBlasterGLB(); this._upgradeWeaponPickups(); this._upgradePlayerAvatars(); }]
+        ['blaster', AVAILABLE_GLBS.blaster, 'model', () => this.attachBlasterGLB()],
+        ['blasterLod', AVAILABLE_GLBS.blasterLod, 'model', () => { this._upgradeWeaponPickups(); this._upgradePlayerAvatars(); }],
+        ['shotgun', AVAILABLE_GLBS.shotgun, 'model', () => this.attachBlasterGLB()],
+        ['shotgunLod', AVAILABLE_GLBS.shotgunLod, 'model', () => { this._upgradeWeaponPickups(); this._upgradePlayerAvatars(); }],
+        ['railgun', AVAILABLE_GLBS.railgun, 'model', () => this.attachBlasterGLB()],
+        ['railgunLod', AVAILABLE_GLBS.railgunLod, 'model', () => { this._upgradeWeaponPickups(); this._upgradePlayerAvatars(); }]
       ];
 
       for (const [key, url, kind, onLoaded] of p1Specs) {
@@ -2341,9 +2382,9 @@
     _upgradeWeaponPickups() {
       if (this.disposed || !this.weaponPickups) return;
       for (const wp of this.weaponPickups) {
-        const hasAsset = (wp.weaponIdx === 0 && this.assets.blaster) ||
-          (wp.weaponIdx === 1 && this.assets.shotgun) ||
-          (wp.weaponIdx === 2 && this.assets.railgun);
+        const hasAsset = (wp.weaponIdx === 0 && this.assets.blasterLod) ||
+          (wp.weaponIdx === 1 && this.assets.shotgunLod) ||
+          (wp.weaponIdx === 2 && this.assets.railgunLod);
         if (!hasAsset || wp._hdApplied) continue;
         this.mapGroup.remove(wp.mesh);
         disposeObject3D(wp.mesh);
@@ -2356,15 +2397,14 @@
 
     _createWeaponPickupVisual(weaponIdx) {
       let mesh;
-      if (weaponIdx === 1 && this.assets.shotgun) {
-        mesh = this.normalizeClone(this.assets.shotgun, { maxDim: 1.45, rotY: Math.PI / 2, alignBottom: false, castShadow: false, receiveShadow: false, maxEmissive: 1.6 });
+      if (weaponIdx === 1 && this.assets.shotgunLod) {
+        mesh = this.normalizeClone(this.assets.shotgunLod, { maxDim: 1.45, rotY: Math.PI / 2, alignBottom: false, castShadow: false, receiveShadow: false, maxEmissive: 1.6 });
         this._enhanceWeaponMaterials(mesh, { isViewmodel: false });
-      } else if (weaponIdx === 2 && this.assets.railgun) {
-        mesh = this.normalizeClone(this.assets.railgun, { maxDim: 1.9, rotY: 0, alignBottom: false, castShadow: false, receiveShadow: false, maxEmissive: 1.8 });
+      } else if (weaponIdx === 2 && this.assets.railgunLod) {
+        mesh = this.normalizeClone(this.assets.railgunLod, { maxDim: 1.9, rotY: 0, alignBottom: false, castShadow: false, receiveShadow: false, maxEmissive: 1.8 });
         this._enhanceWeaponMaterials(mesh, { isViewmodel: false });
-      } else if (weaponIdx === 0 && this.assets.blaster) {
-        mesh = this.normalizeClone(this.assets.blaster, { maxDim: 1.4, rotY: 0, alignBottom: false, castShadow: false, receiveShadow: false, maxEmissive: 1.8 });
-        this._stripBattleRifleScope(mesh);
+      } else if (weaponIdx === 0 && this.assets.blasterLod) {
+        mesh = this.normalizeClone(this.assets.blasterLod, { maxDim: 1.4, rotY: 0, alignBottom: false, castShadow: false, receiveShadow: false, maxEmissive: 1.8 });
         this._enhanceWeaponMaterials(mesh, { isViewmodel: false });
       } else if (weaponIdx === 1) {
         mesh = this._buildSciFiShotgunModel();
@@ -4023,29 +4063,32 @@
         [-0.92, 0.18, -0.86],
         [0.92, 0.18, -0.86]
       ];
+      if (!this._rotorGeo) {
+        const flat = new THREE.Matrix4().makeRotationX(Math.PI / 2);
+        this._rotorGeo = {
+          duct: new THREE.TorusGeometry(0.46, 0.06, 6, 14).applyMatrix4(flat),
+          ring: new THREE.RingGeometry(0.35, 0.42, 14).applyMatrix4(flat),
+          blade: new THREE.BoxGeometry(0.76, 0.02, 0.09)
+        };
+        for (const k of Object.values(this._rotorGeo)) SHARED_GEOS.add(k);
+      }
+      // One draw call for the 4 ducts and one for the 4 rings
+      const ducts = new THREE.InstancedMesh(this._rotorGeo.duct, ductMat, 4);
+      const rings = new THREE.InstancedMesh(this._rotorGeo.ring, ringMat, 4);
+      const bladeMat = new THREE.MeshBasicMaterial({ color: 0xcfe8ff, transparent: true, opacity: 0.75 });
+      const at = new THREE.Matrix4();
       positions.forEach(([rx, ry, rz], idx) => {
-        const pod = new THREE.Group();
-        pod.name = `Rotor_${idx + 1}`;
-        pod.position.set(rx, ry, rz);
-
-        const duct = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.06, 8, 18), ductMat);
-        duct.rotation.x = Math.PI / 2;
-        pod.add(duct);
-
-        const glowRing = new THREE.Mesh(new THREE.RingGeometry(0.35, 0.42, 18), ringMat);
-        glowRing.rotation.x = -Math.PI / 2;
-        pod.add(glowRing);
-
-        const blade = new THREE.Mesh(
-          new THREE.BoxGeometry(0.76, 0.02, 0.09),
-          new THREE.MeshBasicMaterial({ color: 0xcfe8ff, transparent: true, opacity: 0.75 })
-        );
-        pod.add(blade);
-        pod.userData.blade = blade;
-
-        droneGroup.add(pod);
-        rotors.push(pod);
+        at.makeTranslation(rx, ry, rz);
+        ducts.setMatrixAt(idx, at);
+        rings.setMatrixAt(idx, at);
+        const blade = new THREE.Mesh(this._rotorGeo.blade, bladeMat);
+        blade.position.set(rx, ry, rz);
+        blade.userData.blade = blade;
+        droneGroup.add(blade);
+        rotors.push(blade);
       });
+      ducts.frustumCulled = rings.frustumCulled = false;
+      droneGroup.add(ducts, rings);
       return rotors;
     }
 
@@ -5290,9 +5333,9 @@
         // - Halo 3 Shotgun: muzzle already along +Z -> rotY = 0
         // - Halo Sniper Rifle: muzzle already along +Z -> rotY = 0
         const wSpecs = [
-          { tpl: this.assets.blaster, maxDim: 1.08, rotY: Math.PI / 2, pos: [posOffset[0], posOffset[1], posOffset[2] + 0.16] },
-          { tpl: this.assets.shotgun, maxDim: 1.02, rotY: 0, pos: [posOffset[0], posOffset[1], posOffset[2] + 0.14] },
-          { tpl: this.assets.railgun, maxDim: 1.32, rotY: 0, pos: [posOffset[0], posOffset[1] + 0.02, posOffset[2] + 0.24] }
+          { tpl: this.assets.blasterLod, maxDim: 1.08, rotY: Math.PI / 2, pos: [posOffset[0], posOffset[1] - 0.024, posOffset[2] + 0.16] },
+          { tpl: this.assets.shotgunLod, maxDim: 1.02, rotY: 0, pos: [posOffset[0], posOffset[1], posOffset[2] + 0.14] },
+          { tpl: this.assets.railgunLod, maxDim: 1.32, rotY: 0, pos: [posOffset[0], posOffset[1] + 0.02, posOffset[2] + 0.24] }
         ];
         wSpecs.forEach((ws, i) => {
           if (!ws.tpl) return;
@@ -5304,7 +5347,6 @@
             receiveShadow: true,
             maxEmissive: 1.3
           });
-          if (i === 0) this._stripBattleRifleScope(wm);
           this._enhanceWeaponMaterials(wm, { isViewmodel: false });
           wm.position.set(ws.pos[0], ws.pos[1], ws.pos[2]);
           parent.add(wm);
@@ -5493,7 +5535,7 @@
 
     _upgradePlayerAvatars() {
       if (this.disposed || (!this.assets.masterChiefAnim && !this.assets.masterChief && !this.assets.spartanRig)) return;
-      const totalWeapons = (this.assets.blaster ? 1 : 0) + (this.assets.shotgun ? 1 : 0) + (this.assets.railgun ? 1 : 0);
+      const totalWeapons = (this.assets.blasterLod ? 1 : 0) + (this.assets.shotgunLod ? 1 : 0) + (this.assets.railgunLod ? 1 : 0);
       const wantAnim = Boolean(this.assets.masterChiefAnim);
       const wantProAnims = Boolean(this.assets.proRifleAnims);
       const wantMC = Boolean(this.assets.masterChief);

@@ -3655,10 +3655,10 @@ body.hud-editing #btn-touch-sprint {
   border-radius: 2px !important;
 }
 
-/* Performance tier: blurring the live 3D view behind HUD panels is costly on weak GPUs */
-html.gfx-low body #hud#hud *,
-html.gfx-low body #touch-controls#touch-controls,
-html.gfx-low body #touch-controls#touch-controls * {
+/* Blurring the live 3D view behind HUD panels is redone every frame and is costly on weak GPUs */
+html body #hud#hud *,
+html body #touch-controls#touch-controls,
+html body #touch-controls#touch-controls * {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
