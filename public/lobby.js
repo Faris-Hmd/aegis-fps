@@ -530,6 +530,22 @@
       });
     });
 
+    // Android app only: screen refresh rate, applied at once and remembered
+    if (window.AegisScreen) {
+      const hz = localStorage.getItem('aegis_sector9_hz') || '0';
+      window.AegisScreen.setRefreshRate(Number(hz));
+      syncSeg('al-hz-seg', 'hz', hz);
+      document.querySelectorAll('#al-hz-seg .al-seg-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          syncSeg('al-hz-seg', 'hz', btn.dataset.hz);
+          localStorage.setItem('aegis_sector9_hz', btn.dataset.hz);
+          window.AegisScreen.setRefreshRate(Number(btn.dataset.hz));
+        });
+      });
+    } else {
+      document.querySelectorAll('.apk-only').forEach((el) => { el.style.display = 'none'; });
+    }
+
     // Graphics quality
     document.querySelectorAll('#al-gfx-seg .al-seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {

@@ -1002,7 +1002,8 @@
         const r = this.renderer.info.render;
         const gpu = this._gpuMs === undefined ? '' : ` | GPU ${this._gpuMs.toFixed(1)}ms`;
         const res = Math.round(this.renderer.getPixelRatio() * 100);
-        this._fpsEl.textContent = `${Math.round(this._fpsFrames * 1000 / elapsed)} FPS | CPU ${(this._cpuSum / this._fpsFrames).toFixed(1)}ms${gpu} | ${r.calls} draws | ${Math.round(r.triangles / 1000)}K tris | res ${res}%`;
+        const hz = window.AegisScreen ? `/${window.AegisScreen.getRefreshRate()}Hz` : '';
+        this._fpsEl.textContent = `${Math.round(this._fpsFrames * 1000 / elapsed)} FPS${hz} | CPU ${(this._cpuSum / this._fpsFrames).toFixed(1)}ms${gpu} | ${r.calls} draws | ${Math.round(r.triangles / 1000)}K tris | res ${res}%`;
         this._fpsFrames = 0;
         this._cpuSum = 0;
         this._fpsSince = now;

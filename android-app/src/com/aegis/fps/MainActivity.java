@@ -12,6 +12,7 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
@@ -30,7 +31,6 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        requestHighestRefreshRate();
 
         // Start embedded HTTP + WebSocket LAN server (100% self-contained inside APK)
         server = new AegisLanServer(PORT, getAssets());
@@ -80,6 +80,7 @@ public class MainActivity extends Activity {
             }
         });
         webView.setWebViewClient(new WebViewClient());
+        webView.addJavascriptInterface(new ScreenBridge(), "AegisScreen");
 
         setContentView(webView);
         applyImmersive();
@@ -103,20 +104,38 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
     }
 
-    // Many phones run apps at 60 Hz unless the app asks for the faster mode
-    private void requestHighestRefreshRate() {
-        Display display = getWindowManager().getDefaultDisplay();
-        Display.Mode current = display.getMode();
-        Display.Mode best = current;
-        for (Display.Mode m : display.getSupportedModes()) {
-            if (m.getPhysicalWidth() == current.getPhysicalWidth()
-                    && m.getPhysicalHeight() == current.getPhysicalHeight()
-                    && m.getRefreshRate() > best.getRefreshRate()) {
-                best = m;
+    // The page (Settings > screen rate) decides; 0 leaves the choice to the phone.
+    // Not forced by default: a Poco X8 Pro ran at about 30 FPS with the fastest mode forced (cause not confirmed).
+    private final class ScreenBridge {
+        @JavascriptInterface
+        public void setRefreshRate(final int hz) {
+            runOnUiThread(() -> applyRefreshRate(hz));
+        }
+
+        @JavascriptInterface
+        public int getRefreshRate() {
+            return Math.round(getWindowManager().getDefaultDisplay().getRefreshRate());
+        }
+    }
+
+    private void applyRefreshRate(int hz) {
+        int modeId = 0;
+        if (hz > 0) {
+            Display display = getWindowManager().getDefaultDisplay();
+            Display.Mode current = display.getMode();
+            float bestGap = Float.MAX_VALUE;
+            for (Display.Mode mode : display.getSupportedModes()) {
+                float gap = Math.abs(mode.getRefreshRate() - hz);
+                if (mode.getPhysicalWidth() == current.getPhysicalWidth()
+                        && mode.getPhysicalHeight() == current.getPhysicalHeight()
+                        && gap < bestGap) {
+                    bestGap = gap;
+                    modeId = mode.getModeId();
+                }
             }
         }
         WindowManager.LayoutParams lp = getWindow().getAttributes();
-        lp.preferredDisplayModeId = best.getModeId();
+        lp.preferredDisplayModeId = modeId;
         getWindow().setAttributes(lp);
     }
 
