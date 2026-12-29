@@ -220,6 +220,8 @@ html, body {
 
 .enemy-bar {
   position: absolute;
+  left: 0;
+  top: 0;
   transform: translate(-50%, -100%);
   display: flex;
   flex-direction: column;
@@ -3651,4 +3653,12 @@ body.hud-editing #btn-touch-sprint {
 }
 .he-cancel {
   border-radius: 2px !important;
+}
+
+/* Performance tier: blurring the live 3D view behind HUD panels is costly on weak GPUs */
+html.gfx-low body #hud#hud *,
+html.gfx-low body #touch-controls#touch-controls,
+html.gfx-low body #touch-controls#touch-controls * {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
 }
