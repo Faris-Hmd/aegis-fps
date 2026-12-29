@@ -683,6 +683,7 @@
 
       this.mapGroup = new THREE.Group();
       this.worldScene.add(this.mapGroup);
+      this._flashing = new Set();
       this._initFx();
 
       this.applyGraphicsSettings();
@@ -1137,27 +1138,51 @@
       return root;
     }
 
-    // Burst of thin hot spikes: one mesh, one draw call
+    // Soft fiery glow plus two crossed flame tongues along the barrel, all from one painted texture
     _createMuzzleFlash() {
-      const pos = [], col = [];
-      const spikes = 17;
-      for (let i = 0; i < spikes; i++) {
-        const a = (i / spikes) * Math.PI * 2 + Math.random() * 0.35;
-        const len = i % 3 ? 0.035 + Math.random() * 0.045 : 0.09 + Math.random() * 0.06;
-        const c = Math.cos(a), n = Math.sin(a), w = 0.0042;
-        pos.push(-n * w, c * w, 0, n * w, -c * w, 0, c * len, n * len, -len * 0.7);
-        col.push(1, 0.93, 0.72, 1, 0.93, 0.72, 0.75, 0.2, 0.02);
+      const S = 128;
+      const cv = document.createElement('canvas');
+      cv.width = S * 2; cv.height = S;
+      const cx = cv.getContext('2d');
+      cx.globalCompositeOperation = 'lighter';
+      const blob = (x, y, rad, rgb, a) => {
+        const g = cx.createRadialGradient(x, y, 0, x, y, rad);
+        g.addColorStop(0, `rgba(${rgb},${a})`);
+        g.addColorStop(0.45, `rgba(${rgb},${a * 0.35})`);
+        g.addColorStop(1, `rgba(${rgb},0)`);
+        cx.fillStyle = g;
+        cx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+      };
+      // Left half: front view, an uneven ball of gas around a white-hot core
+      blob(64, 64, 62, '255,110,25', 0.35);
+      for (let i = 0; i < 16; i++) {
+        const a = Math.random() * 6.28, d = 10 + Math.random() * 24;
+        blob(64 + Math.cos(a) * d, 64 + Math.sin(a) * d, 9 + Math.random() * 13, '255,140,45', 0.3);
       }
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * Math.PI * 2, b = ((i + 1) / 6) * Math.PI * 2, k = 0.024;
-        pos.push(0, 0, 0.004, Math.cos(a) * k, Math.sin(a) * k, 0, Math.cos(b) * k, Math.sin(b) * k, 0);
-        col.push(1, 1, 0.92, 0.9, 0.45, 0.1, 0.9, 0.45, 0.1);
+      blob(64, 64, 30, '255,205,120', 0.8);
+      blob(64, 64, 15, '255,250,225', 1);
+      // Right half: side view, a tongue that narrows away from the barrel
+      for (let i = 0; i < 26; i++) {
+        const t = i / 25;
+        const rad = 20 * Math.pow(1 - t, 0.7) + 4;
+        blob(S + 22 + t * 82, 64 + (Math.random() - 0.5) * 12 * (1 - t), rad, t < 0.35 ? '255,215,140' : '255,125,35', 0.5 * (1 - t * 0.75));
       }
+      const tex = new THREE.CanvasTexture(cv);
+      if (THREE.sRGBEncoding) tex.encoding = THREE.sRGBEncoding;
+      const pos = [], uv = [];
+      const quad = (a, b, c, d, u0, u1) => {
+        pos.push(...a, ...b, ...c, ...a, ...c, ...d);
+        uv.push(u0, 0, u1, 0, u1, 1, u0, 0, u1, 1, u0, 1);
+      };
+      const k = 0.075, L = 0.2, h = 0.042;
+      quad([-k, -k, 0], [k, -k, 0], [k, k, 0], [-k, k, 0], 0, 0.5);
+      quad([0, -h, 0.02], [0, -h, -L], [0, h, -L], [0, h, 0.02], 0.5, 1);
+      quad([-h, 0, 0.02], [-h, 0, -L], [h, 0, -L], [h, 0, 0.02], 0.5, 1);
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-      geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
       const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
-        vertexColors: true, transparent: true, blending: THREE.AdditiveBlending,
+        map: tex, transparent: true, blending: THREE.AdditiveBlending,
         depthWrite: false, side: THREE.DoubleSide, toneMapped: false
       }));
       m.position.set(0, 0.03, -0.52);
@@ -1184,29 +1209,35 @@
       return out;
     }
 
-    // All sparks share one instanced mesh and all impact marks another: 2 draw calls, nothing created while playing
-    _initFx() {
-      const N = 96, M = 32;
-      const geo = new THREE.OctahedronGeometry(1, 0);
-      const mesh = new THREE.InstancedMesh(geo, new THREE.MeshBasicMaterial({ toneMapped: false }), N);
-      mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(N * 3), 3);
+    _createSparkPool(parent, max, gravity) {
+      const mesh = new THREE.InstancedMesh(new THREE.OctahedronGeometry(1, 0), new THREE.MeshBasicMaterial({ toneMapped: false }), max);
+      mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3);
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
       mesh.frustumCulled = false;
       mesh.visible = false;
       mesh.count = 0;
-      this.worldScene.add(mesh);
+      parent.add(mesh);
       // Per spark: x y z, vx vy vz, life, maxLife, size, r g b
-      this.sparks = { mesh, max: N, n: 0, d: new Float32Array(N * 12), o: new THREE.Object3D(), c: new THREE.Color() };
+      return { mesh, max, gravity, n: 0, d: new Float32Array(max * 12), o: new THREE.Object3D(), c: new THREE.Color() };
+    }
+
+    // Sparks share one instanced mesh per scene and impact marks another: nothing is created while playing
+    _initFx() {
+      const M = 32;
+      this.sparks = this._createSparkPool(this.worldScene, 128, 14);
+      this.gunSparks = this._createSparkPool(this.weaponGroup, 24, 3);
 
       const cv = document.createElement('canvas');
       cv.width = cv.height = 32;
       const cx = cv.getContext('2d');
       const g = cx.createRadialGradient(16, 16, 1, 16, 16, 15);
-      g.addColorStop(0, 'rgba(8,6,5,0.95)');
-      g.addColorStop(0.3, 'rgba(12,9,7,0.92)');
-      g.addColorStop(0.5, 'rgba(20,15,11,0.45)');
-      g.addColorStop(1, 'rgba(30,22,16,0)');
+      // Dark hole, pale chipped rim, soot
+      g.addColorStop(0, 'rgba(4,3,3,1)');
+      g.addColorStop(0.3, 'rgba(8,6,5,0.98)');
+      g.addColorStop(0.42, 'rgba(150,128,104,0.35)');
+      g.addColorStop(0.58, 'rgba(30,22,17,0.5)');
+      g.addColorStop(1, 'rgba(20,15,12,0)');
       cx.fillStyle = g;
       cx.fillRect(0, 0, 32, 32);
       const marks = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.34, 0.34), new THREE.MeshBasicMaterial({
@@ -1220,8 +1251,7 @@
       this.impactMarks = { mesh: marks, max: M, next: 0, o: new THREE.Object3D() };
     }
 
-    _spark(x, y, z, vx, vy, vz, colorHex, life, size) {
-      const s = this.sparks;
+    _spark(x, y, z, vx, vy, vz, colorHex, life, size, s = this.sparks) {
       if (s.n >= s.max) return;
       s.c.setHex(colorHex);
       const i = s.n++ * 12, d = s.d;
@@ -1244,12 +1274,68 @@
       }
     }
 
+    // Shot landing on rock or metal: hot flash, sparks, and a few slow chips
+    spawnWallHit(pos, normal, count = 6) {
+      const q = this._tmpVecB.copy(pos).addScaledVector(normal, 0.03);
+      this._spark(q.x, q.y, q.z, 0, 0.5, 0, 0xfff0c4, 0.08, 0.035);
+      this.spawnParticles(q, 0xffb45a, count, 6, normal);
+      for (let i = 0; i < 3; i++) {
+        this._spark(q.x, q.y, q.z, normal.x * 1.6 + (Math.random() - 0.5) * 2, normal.y * 1.6 + 1 + Math.random(), normal.z * 1.6 + (Math.random() - 0.5) * 2, 0xa98a68, 0.4, 0.02);
+      }
+      this.addImpactMark(pos, normal);
+    }
+
+    // The thing that was shot glows red for a moment
+    flashHit(target) {
+      if (!target || !target.group) return;
+      if (!target._flashMats || target._flashRoot !== target.group) {
+        target._flashRoot = target.group;
+        target._flashMats = [];
+        target.group.traverse((o) => {
+          const m = o.isMesh && o.material;
+          if (m && m.emissive && !target._flashMats.some((f) => f.m === m)) {
+            target._flashMats.push({ m, hex: m.emissive.getHex(), k: m.emissiveIntensity, map: m.emissiveMap });
+          }
+        });
+      }
+      for (const f of target._flashMats) {
+        f.m.emissive.setHex(0xff2414);
+        f.m.emissiveIntensity = 0.5;
+        if (f.map) f.m.emissiveMap = this._whiteTexLike(f.map);
+      }
+      target._flashT = 0.11;
+      this._flashing.add(target);
+    }
+
+    // Same encoding as the texture it stands in for, so the shader is not rebuilt
+    _whiteTexLike(tex) {
+      if (!this._whiteTex) this._whiteTex = new Map();
+      if (!this._whiteTex.has(tex.encoding)) {
+        const w = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+        w.encoding = tex.encoding;
+        w.needsUpdate = true;
+        SHARED_TEXS.add(w);
+        this._whiteTex.set(tex.encoding, w);
+      }
+      return this._whiteTex.get(tex.encoding);
+    }
+
+    _endFlash(target) {
+      for (const f of target._flashMats) {
+        f.m.emissive.setHex(f.hex);
+        f.m.emissiveIntensity = f.k;
+        f.m.emissiveMap = f.map;
+      }
+      this._flashing.delete(target);
+    }
+
     addImpactMark(pos, normal) {
       const m = this.impactMarks, o = m.o;
       o.position.copy(pos).addScaledVector(normal, 0.015);
       o.lookAt(o.position.x + normal.x, o.position.y + normal.y, o.position.z + normal.z);
       o.rotateZ(Math.random() * 6.28);
-      o.scale.setScalar(0.75 + Math.random() * 0.5);
+      // Slightly larger far away, so it stays visible to the shooter
+      o.scale.setScalar((0.5 + Math.random() * 0.25) * Math.min(3, Math.max(1, pos.distanceTo(this.worldCamera.position) / 9)));
       o.updateMatrix();
       m.mesh.setMatrixAt(m.next, o.matrix);
       m.mesh.instanceMatrix.needsUpdate = true;
@@ -1259,15 +1345,24 @@
     }
 
     clearFx() {
-      this.sparks.n = 0;
-      this.sparks.mesh.visible = false;
+      for (const t of [...this._flashing]) this._endFlash(t);
+      for (const s of [this.sparks, this.gunSparks]) { s.n = 0; s.mesh.visible = false; }
       this.impactMarks.next = 0;
       this.impactMarks.mesh.count = 0;
       this.impactMarks.mesh.visible = false;
     }
 
     _updateFx(dt) {
-      const s = this.sparks, d = s.d, o = s.o;
+      for (const t of this._flashing) {
+        t._flashT -= dt;
+        if (t._flashT <= 0) this._endFlash(t);
+      }
+      this._updateSparks(this.sparks, dt, this.worldCamera.position);
+      this._updateSparks(this.gunSparks, dt, null);
+    }
+
+    _updateSparks(s, dt, eye) {
+      const d = s.d, o = s.o;
       for (let k = s.n - 1; k >= 0; k--) {
         const i = k * 12;
         d[i + 6] -= dt;
@@ -1276,7 +1371,7 @@
           if (k !== s.n) d.copyWithin(i, s.n * 12, s.n * 12 + 12);
           continue;
         }
-        d[i + 4] -= 14 * dt;
+        d[i + 4] -= s.gravity * dt;
         d[i] += d[i + 3] * dt; d[i + 1] += d[i + 4] * dt; d[i + 2] += d[i + 5] * dt;
       }
       s.mesh.visible = s.n > 0;
@@ -1284,7 +1379,9 @@
       for (let k = 0; k < s.n; k++) {
         const i = k * 12;
         const f = d[i + 6] / d[i + 7];
-        const w = d[i + 8] * (0.35 + 0.65 * f);
+        // Thicker with distance, or far sparks would be thinner than a pixel
+        const far = eye ? Math.max(1, Math.hypot(d[i] - eye.x, d[i + 1] - eye.y, d[i + 2] - eye.z) / 5) : 1;
+        const w = d[i + 8] * (0.35 + 0.65 * f) * Math.min(5, far);
         const speed = Math.hypot(d[i + 3], d[i + 4], d[i + 5]);
         o.position.set(d[i], d[i + 1], d[i + 2]);
         o.lookAt(d[i] + d[i + 3], d[i + 1] + d[i + 4], d[i + 2] + d[i + 5]);
@@ -1609,88 +1706,6 @@
       });
     }
 
-    _enhanceWeaponBaseColorTex(tex, maxAniso = 4) {
-      if (!tex || !tex.isTexture || !tex.image) return tex;
-      if (!this._weaponEnhancedTexCache) this._weaponEnhancedTexCache = new Map();
-      const cacheKey = tex.uuid || '';
-      if (cacheKey && this._weaponEnhancedTexCache.has(cacheKey)) {
-        return this._weaponEnhancedTexCache.get(cacheKey);
-      }
-      const img = tex.image;
-      const w = img.width || img.naturalWidth || 0;
-      const h = img.height || img.naturalHeight || 0;
-      if (!w || !h) return tex;
-      try {
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!ctx) return tex;
-        ctx.drawImage(img, 0, 0, w, h);
-        const id = ctx.getImageData(0, 0, w, h);
-        const d = id.data;
-
-        // Precompute non-linear gunmetal lift + S-curve contrast LUT (0..255)
-        const lut = new Float32Array(256);
-        lut[0] = 0;
-        for (let i = 1; i < 256; i++) {
-          const lum = i / 255;
-          let nl = Math.min(1, Math.max(0, Math.pow(lum, 0.62) * 1.18));
-          nl = Math.min(1, Math.max(0, (nl - 0.32) * 1.48 + 0.32));
-          lut[i] = nl;
-        }
-
-        for (let p = 0; p < d.length; p += 4) {
-          const rf = d[p] / 255;
-          const gf = d[p + 1] / 255;
-          const bf = d[p + 2] / 255;
-          const lum = 0.299 * rf + 0.587 * gf + 0.114 * bf;
-          const li = Math.min(255, Math.max(0, Math.round(lum * 255)));
-          const nl = lut[li];
-          const sc = lum > 0.004 ? nl / lum : 0;
-          let er = rf * sc;
-          let eg = gf * sc;
-          let eb = bf * sc;
-          const mx = Math.max(er, eg, eb);
-          const mn = Math.min(er, eg, eb);
-          if (mx - mn > 0.02) {
-            er = nl + (er - nl) * 1.65;
-            eg = nl + (eg - nl) * 1.65;
-            eb = nl + (eb - nl) * 1.65;
-          } else {
-            // Subtle cool brushed steel-slate separation while keeping crevices dark
-            er *= 0.94;
-            eg *= 0.98;
-            eb *= 1.07;
-          }
-          d[p] = er <= 0 ? 0 : er >= 1 ? 255 : (er * 255) | 0;
-          d[p + 1] = eg <= 0 ? 0 : eg >= 1 ? 255 : (eg * 255) | 0;
-          d[p + 2] = eb <= 0 ? 0 : eb >= 1 ? 255 : (eb * 255) | 0;
-        }
-        ctx.putImageData(id, 0, 0);
-
-        const out = new THREE.CanvasTexture(canvas);
-        out.flipY = tex.flipY;
-        out.wrapS = tex.wrapS;
-        out.wrapT = tex.wrapT;
-        out.minFilter = tex.minFilter;
-        out.magFilter = tex.magFilter;
-        out.repeat.copy(tex.repeat);
-        out.offset.copy(tex.offset);
-        out.center.copy(tex.center);
-        out.rotation = tex.rotation;
-        if (THREE.SRGBColorSpace) out.colorSpace = THREE.SRGBColorSpace;
-        else if (THREE.sRGBEncoding) out.encoding = THREE.sRGBEncoding;
-        out.anisotropy = Math.max(tex.anisotropy || 1, maxAniso);
-        out.needsUpdate = true;
-        SHARED_TEXS.add(out);
-        if (cacheKey) this._weaponEnhancedTexCache.set(cacheKey, out);
-        return out;
-      } catch (_) {
-        return tex;
-      }
-    }
-
     _enhanceWeaponMaterials(obj, { isViewmodel = false } = {}) {
       if (!obj) return;
       const maxAniso = (this.renderer && this.renderer.capabilities && typeof this.renderer.capabilities.getMaxAnisotropy === 'function')
@@ -1705,32 +1720,10 @@
         if (!mat.userData) mat.userData = {};
         mat.userData._weaponEnhanced = true;
 
-        // Halo weapon GLBs have dark, low-saturation baseColor textures (0.04-0.14 sRGB, <1% sat)
-        // and high metalness (0.75-0.95) that flatten into plain gray under uniform IBL.
-        // Enhance the baseColor contrast/patina, strengthen subtle normal maps, and tune metalness.
-        if (mat.map) {
-          mat.map = this._enhanceWeaponBaseColorTex(mat.map, maxAniso);
-        }
-        if (mat.color) {
-          mat.color.setHex(0xffffff);
-        }
-        if (typeof mat.metalness === 'number') {
-          mat.metalness = Math.min(mat.metalness, isViewmodel ? 0.54 : 0.60);
-        }
-        if (typeof mat.roughness === 'number') {
-          mat.roughness = Math.min(mat.roughness, 0.90);
-        }
-        if (typeof mat.envMapIntensity === 'number' || mat.envMapIntensity === undefined) {
-          mat.envMapIntensity = isViewmodel ? 1.05 : 1.0;
-        }
-        if (mat.normalMap && mat.normalScale) {
-          const sx = mat.normalScale.x * 2.0;
-          const sy = mat.normalScale.y * 2.0;
-          mat.normalScale.set(
-            Math.max(-2.4, Math.min(2.4, sx)),
-            Math.max(-2.4, Math.min(2.4, sy))
-          );
-        }
+        // Keep the model's own gunmetal textures; only lift the exposure evenly so detail stays readable
+        if (mat.color) mat.color.setScalar(1.6);
+        mat.metalness = 0.88;
+        mat.envMapIntensity = isViewmodel ? 1.5 : 1.2;
         const texKeys = ['map', 'normalMap', 'metalnessMap', 'roughnessMap', 'emissiveMap'];
         for (const k of texKeys) {
           const tex = mat[k];
@@ -6214,6 +6207,8 @@
         case 'fps_hp_update': {
           const rp = this.remotePlayers.get(msg.playerId);
           if (rp) {
+            // Everyone in the room sees the hit; the shooter already saw it instantly
+            if (msg.hp < rp.hp && !(rp._flashT > 0)) this.flashHit(rp);
             rp.hp = typeof msg.hp === 'number' ? msg.hp : rp.hp;
             if (typeof msg.maxHp === 'number') rp.maxHp = msg.maxHp;
           }
@@ -6882,7 +6877,14 @@
       const muzzle = this._muzzlePos && this._muzzlePos[this.player.weaponIdx];
       if (muzzle) this.muzzleFlashMesh.position.copy(muzzle);
       this.muzzleFlashMesh.rotation.z = Math.random() * Math.PI * 2;
-      this.muzzleFlashMesh.scale.setScalar((w.id === 'pulse' ? 0.8 : 1.15) * (0.8 + Math.random() * 0.5));
+      this.muzzleFlashMesh.scale.setScalar((w.id === 'pulse' ? 1.25 : 1.8) * (0.8 + Math.random() * 0.4));
+      if (this.cameraMode === 'first') {
+        const mp = this.muzzleFlashMesh.position;
+        for (let i = w.id === 'pulse' ? 3 : 7; i > 0; i--) {
+          this._spark(mp.x, mp.y, mp.z, (Math.random() - 0.5) * 1.6, (Math.random() - 0.35) * 1.4, -1 - Math.random() * 2.2,
+            Math.random() < 0.4 ? 0xfff0c4 : 0xff9a3c, 0.05 + Math.random() * 0.09, 0.0012 + Math.random() * 0.001, this.gunSparks);
+        }
+      }
       this.muzzleFlashTimer = 0.045;
 
       this._wingCannonSide *= -1;
@@ -6980,7 +6982,8 @@
             hitSet.add(rp);
             const isHead = h.object.userData.hitbox === 'head';
             const dmg = Math.round(w.damage * (isHead ? w.headMult : 1) * (this.player.boostTimer > 0 ? 1.25 : 1));
-            this.spawnParticles(h.point, isHead ? 0xffb84d : 0xff4769, isHead ? 10 : 6, 7);
+            this.spawnParticles(h.point, isHead ? 0xffb84d : 0xff4769, isHead ? 12 : 8, 6, dir.clone().negate());
+            this.flashHit(rp);
             this.sendLan({ type: 'fps_hit', targetId: rp.id, dmg, isHead });
             anyHit = true;
             if (isHead) anyCrit = true;
@@ -6988,8 +6991,7 @@
           } else {
             const n = h.face ? h.face.normal.clone().transformDirection(h.object.matrixWorld) : dir.clone().negate();
             if (n.dot(dir) > 0) n.negate();
-            this.spawnParticles(h.point, 0xffc27a, 5, 5, n);
-            this.addImpactMark(h.point, n);
+            this.spawnWallHit(h.point, n);
             endPt = h.point.clone();
             stoppedByTarget = true;
             break;
@@ -6997,8 +6999,7 @@
         }
         if (!stoppedByTarget && wallHit) {
           const n = this.mapSpatialIndex.hitNormal(wallHit, dir, this._tmpVecA);
-          this.spawnParticles(wallHit.point, 0xffc27a, w.pellets > 1 ? 3 : 5, 5, n);
-          this.addImpactMark(wallHit.point, n);
+          this.spawnWallHit(wallHit.point, n, w.pellets > 1 ? 3 : 6);
         }
         lastEndPt = endPt;
       }
@@ -7024,11 +7025,13 @@
     damageEnemy(enemy, amount, hitPoint, isHead) {
       if (enemy.hp <= 0) return;
       enemy.hp -= amount;
-      this.spawnParticles(hitPoint, isHead ? 0xffb84d : 0xff4769, isHead ? 9 : 5, 7);
+      this.spawnParticles(hitPoint, isHead ? 0xffb84d : 0xff4769, isHead ? 12 : 8, 6);
+      this.flashHit(enemy);
 
       if (enemy.hp <= 0) {
         this.audio.playExplosion();
         this.spawnParticles(enemy.group.position.clone().add(new THREE.Vector3(0, 1.3, 0)), 0xff6b35, 18, 10);
+        this._endFlash(enemy);
         this.worldScene.remove(enemy.group);
         disposeObject3D(enemy.group);
         if (enemy.hudEl && enemy.hudEl.parentNode) enemy.hudEl.parentNode.removeChild(enemy.hudEl);
@@ -9411,13 +9414,6 @@
       this.localTextures.clear();
       if (this._envRT) { this._envRT.dispose(); this._envRT = null; }
       if (this._weaponEnvRT) { this._weaponEnvRT.dispose(); this._weaponEnvRT = null; }
-      if (this._weaponEnhancedTexCache) {
-        this._weaponEnhancedTexCache.forEach((tex) => {
-          SHARED_TEXS.delete(tex);
-          tex.dispose();
-        });
-        this._weaponEnhancedTexCache.clear();
-      }
       this.texCache.clear();
       this.modelCache.clear();
       this.renderer.dispose();
