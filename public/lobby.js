@@ -504,6 +504,21 @@
     // Close settings modal when opening HUD editor
     document.getElementById('btn-edit-hud')?.addEventListener('click', closeSettings);
 
+    // Show the saved choices (phones default to the performance tier)
+    const syncSeg = (id, attr, value) => document.querySelectorAll(`#${id} .al-seg-btn`)
+      .forEach((b) => b.classList.toggle('active', b.dataset[attr] === value));
+    const isPhone = /Android|iPhone|iPad|iPod|AegisFpsApk/i.test(navigator.userAgent);
+    syncSeg('al-gfx-seg', 'gfx', localStorage.getItem('aegis_sector9_gfx') || (isPhone ? 'low' : 'high'));
+    syncSeg('al-fps-seg', 'fps', localStorage.getItem('aegis_sector9_fps') === '1' ? '1' : '0');
+
+    document.querySelectorAll('#al-fps-seg .al-seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        syncSeg('al-fps-seg', 'fps', btn.dataset.fps);
+        localStorage.setItem('aegis_sector9_fps', btn.dataset.fps);
+        if (window.FpsMiniGame) window.FpsMiniGame.showFps = btn.dataset.fps === '1';
+      });
+    });
+
     // Graphics quality
     document.querySelectorAll('#al-gfx-seg .al-seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {

@@ -589,7 +589,10 @@
       this.bestScore = Number(localStorage.getItem(STORAGE_KEY_BEST) || 0);
       this.sensitivity = Number(localStorage.getItem(STORAGE_KEY_SENS) || 0.6);
       this.touchPref = localStorage.getItem(STORAGE_KEY_TOUCH) || 'auto';
-      this.gfxQuality = localStorage.getItem(STORAGE_KEY_GFX) || 'high';
+      // Phones start on the performance tier until the player picks one
+      const isPhone = /Android|iPhone|iPad|iPod|AegisFpsApk/i.test(navigator.userAgent);
+      this.gfxQuality = localStorage.getItem(STORAGE_KEY_GFX) || (isPhone ? 'low' : 'high');
+      this.showFps = localStorage.getItem('aegis_sector9_fps') === '1';
       this.lightingPreset = window.GuardianLighting ? window.GuardianLighting.getSavedPreset() : 'guardian_h3';
       this.chColor = localStorage.getItem(STORAGE_KEY_CH) || '#38e0ff';
       const savedWeaponVol = localStorage.getItem(STORAGE_KEY_VOL_WEAPON);
@@ -627,6 +630,7 @@
       };
       this.renderer = tryCreateRenderer();
       this.renderer.autoClear = false;
+      this.renderer.info.autoReset = false; // count both render passes per frame
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
       this.renderer.toneMappingExposure = 1.02;
@@ -842,6 +846,56 @@
         this.renderer.shadowMap.needsUpdate = true;
       }
       this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.applyMapMaterialTier();
+      // Let a live low -> high switch bring map shadows back without a reload
+      if (this.sunLight) this.sunLight.castShadow = isHigh;
+      this.mapGroup.traverse((o) => {
+        if (o.userData.castsShadow !== undefined) o.castShadow = isHigh && o.userData.castsShadow;
+      });
+    }
+
+    // Performance tier: per-vertex Lambert instead of per-pixel PBR on the Block Out map
+    applyMapMaterialTier() {
+      const low = this.gfxQuality === 'low';
+      for (const m of this._blockoutMeshes || []) {
+        if (!m.material || Array.isArray(m.material)) continue;
+        if (!m.userData.hiMat) m.userData.hiMat = m.material;
+        const hi = m.userData.hiMat;
+        if (low && !m.userData.loMat) {
+          m.userData.loMat = new THREE.MeshLambertMaterial({
+            name: hi.name,
+            color: hi.color, map: hi.map, vertexColors: hi.vertexColors, side: hi.side,
+            transparent: hi.transparent, opacity: hi.opacity, alphaTest: hi.alphaTest,
+            emissive: hi.emissive, emissiveMap: hi.emissiveMap
+          });
+        }
+        m.material = low ? m.userData.loMat : hi;
+      }
+    }
+
+    updateFpsCounter(now) {
+      if (!this.showFps) {
+        if (this._fpsEl) this._fpsEl.style.display = 'none';
+        return;
+      }
+      if (!this._fpsEl) {
+        this._fpsEl = document.createElement('div');
+        this._fpsEl.id = 'fps-counter';
+        this._fpsEl.dir = 'ltr';
+        this._fpsEl.style.cssText = 'position:fixed;left:50%;bottom:4px;transform:translateX(-50%);z-index:9999;pointer-events:none;font:11px monospace;color:#7CFC9A;background:#0008;padding:2px 6px;border-radius:4px';
+        document.body.appendChild(this._fpsEl);
+        this._fpsFrames = 0;
+        this._fpsSince = now;
+      }
+      this._fpsEl.style.display = 'block';
+      this._fpsFrames += 1;
+      const elapsed = now - this._fpsSince;
+      if (elapsed >= 500) {
+        const r = this.renderer.info.render;
+        this._fpsEl.textContent = `${Math.round(this._fpsFrames * 1000 / elapsed)} FPS | ${r.calls} draws | ${Math.round(r.triangles / 1000)}K tris`;
+        this._fpsFrames = 0;
+        this._fpsSince = now;
+      }
     }
 
     setLightingPreset(presetId) {
@@ -1767,6 +1821,7 @@
       this.ramps = [];
       this.hills = [];
       this.obstacleMeshes = [];
+      this._blockoutMeshes = null;
       this.mapSpatialIndex = null;
       this.arenaSpawnPoints = [];
       this.overheadShips = [];
@@ -2529,7 +2584,8 @@
         const mat = m.material;
         const mn = String((mat && mat.name) || m.name || '').toLowerCase();
         const isTrans = !!(mat && (mat.transparent || (typeof mat.opacity === 'number' && mat.opacity < 0.9)));
-        m.castShadow = isHighGfx && !isTrans && !noShadowRe.test(mn);
+        m.userData.castsShadow = !isTrans && !noShadowRe.test(mn);
+        m.castShadow = isHighGfx && m.userData.castsShadow;
         m.receiveShadow = true;
       }
 
@@ -2672,6 +2728,11 @@
           if ('envMapIntensity' in mat) mat.envMapIntensity = 0.28;
           mat.side = THREE.DoubleSide;
           mat.needsUpdate = true;
+        }
+        // Imported maps keep their own materials: a prebaked map would be lit twice by Lambert
+        if (mapId === 'blockout') {
+          this._blockoutMeshes = meshes;
+          this.applyMapMaterialTier();
         }
       } else if (mapId === 'guardian' || mapId === 'guardian_full' || mapId === 'guardian_h3') {
         if (window.GuardianLighting) {
@@ -9055,12 +9116,14 @@
       }
 
       // Dual-pass render: world first, then depth clear + weapon viewmodel
+      this.renderer.info.reset();
       this.renderer.clear();
       this.renderer.render(this.worldScene, this.worldCamera);
       if (this.mode === 'playing' || this.mode === 'paused') {
         this.renderer.clearDepth();
         this.renderer.render(this.weaponScene, this.weaponCamera);
       }
+      this.updateFpsCounter(now);
     }
 
     boot() {
