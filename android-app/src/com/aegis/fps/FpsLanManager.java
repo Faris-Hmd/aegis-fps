@@ -23,6 +23,7 @@ public class FpsLanManager {
     private static final String ROOM_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private static final int MAX_PLAYERS = 8;
     private static final long RECONNECT_GRACE_MS = 30000;
+    private static final long RESPAWN_MS = 10000;
     private static final int[] SPREAD_ORDER = {0, 4, 2, 6, 1, 5, 3, 7};
     private static final Set<String> VALID_MAPS = new HashSet<>(Arrays.asList("meadow", "guardian", "guardian_full", "haven", "arena", "blockout"));
 
@@ -35,6 +36,7 @@ public class FpsLanManager {
         ClientSession ws; // null while the player is disconnected
         final String token = UUID.randomUUID().toString();
         ScheduledFuture<?> dropTimer;
+        ScheduledFuture<?> respawnTimer;
         String name;
         int colorIdx;
         int spawnIdx;
@@ -408,10 +410,10 @@ public class FpsLanManager {
                     ClientRef ref = clientRoom.get(ws);
                     if (ref == null) return true;
                     FpsRoom room = rooms.get(ref.code);
-                    if (room == null || !"pvp".equals(room.mode)) return true;
+                    if (room == null || !room.started || !"pvp".equals(room.mode)) return true;
                     FpsPlayer attacker = room.players.get(ref.playerId);
                     FpsPlayer target = room.players.get(msg.optString("targetId", ""));
-                    if (attacker == null || target == null || attacker.id.equals(target.id) || !target.alive) return true;
+                    if (attacker == null || target == null || attacker.id.equals(target.id) || !attacker.alive || !target.alive) return true;
                     int dmg = Math.max(1, Math.min(120, msg.optInt("dmg", 15)));
                     boolean isHead = msg.optBoolean("isHead", false);
                     target.hp = Math.max(0, target.hp - dmg);
@@ -433,24 +435,14 @@ public class FpsLanManager {
                     hpMsg.put("maxHp", target.maxHp);
                     broadcast(room, hpMsg, null);
 
-                    if (target.hp <= 0) {
-                        target.alive = false;
-                        target.deaths += 1;
-                        attacker.kills += 1;
-                        JSONObject killMsg = new JSONObject();
-                        killMsg.put("type", "fps_kill");
-                        killMsg.put("killerId", attacker.id);
-                        killMsg.put("killerName", attacker.name);
-                        killMsg.put("victimId", target.id);
-                        killMsg.put("victimName", target.name);
-                        killMsg.put("isHead", isHead);
-                        killMsg.put("room", serializeRoom(room));
-                        broadcast(room, killMsg, null);
-
-                        final String rCode = room.code;
-                        final String tId = target.id;
-                        scheduler.schedule(() -> respawnPlayer(rCode, tId), 3000, TimeUnit.MILLISECONDS);
-                    }
+                    if (target.hp <= 0) kill(room, target, attacker, isHead);
+                    return true;
+                }
+                case "fps_self_kill": { // fell out of the map
+                    ClientRef ref = clientRoom.get(ws);
+                    FpsRoom room = ref != null ? rooms.get(ref.code) : null;
+                    FpsPlayer p = room != null ? room.players.get(ref.playerId) : null;
+                    if (p != null && p.alive && room.started && "pvp".equals(room.mode)) kill(room, p, null, false);
                     return true;
                 }
                 case "fps_coop_event": {
@@ -499,11 +491,27 @@ public class FpsLanManager {
         }
     }
 
-    private synchronized void respawnPlayer(String roomCode, String playerId) {
-        FpsRoom room = rooms.get(roomCode);
-        if (room == null) return;
-        FpsPlayer target = room.players.get(playerId);
-        if (target == null) return;
+    private void kill(FpsRoom room, FpsPlayer target, FpsPlayer attacker, boolean isHead) throws JSONException {
+        target.hp = 0;
+        target.alive = false;
+        target.deaths += 1;
+        if (attacker != null) attacker.kills += 1;
+        JSONObject out = new JSONObject();
+        out.put("type", "fps_kill");
+        out.put("killerId", attacker != null ? attacker.id : JSONObject.NULL);
+        out.put("killerName", attacker != null ? attacker.name : "");
+        out.put("victimId", target.id);
+        out.put("victimName", target.name);
+        out.put("isHead", isHead);
+        out.put("room", serializeRoom(room));
+        broadcast(room, out, null);
+        if (target.respawnTimer != null) target.respawnTimer.cancel(false);
+        target.respawnTimer = scheduler.schedule(() -> respawnPlayer(room, target), RESPAWN_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private synchronized void respawnPlayer(FpsRoom room, FpsPlayer target) {
+        // Nothing to do if they left, or a new match already brought them back
+        if (rooms.get(room.code) != room || room.players.get(target.id) != target || target.alive) return;
         target.hp = target.maxHp;
         target.alive = true;
         target.out = false;
@@ -511,7 +519,7 @@ public class FpsLanManager {
 
         Set<Integer> occupied = new HashSet<>();
         for (FpsPlayer other : room.players.values()) {
-            if (!other.id.equals(playerId) && other.alive) occupied.add(other.spawnIdx % 8);
+            if (other != target && other.alive) occupied.add(other.spawnIdx % 8);
         }
         List<Integer> free = new ArrayList<>();
         for (int i = 0; i < 8; i++) if (!occupied.contains(i)) free.add(i);

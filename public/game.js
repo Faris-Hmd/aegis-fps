@@ -15,6 +15,7 @@
   const GRAVITY = 10.5;
   const JUMP_VEL = 8.4;
   const TIMED_SECONDS = 180;
+  const RESPAWN_SECONDS = 10; // keep in step with RESPAWN_MS in both LAN servers
 
   // Viewmodel poses (prominent crisp Halo 1P weapon placement & centered ADS aiming)
   const VM_REST_POS = { x: 0.20, y: -0.17, z: -0.45 };
@@ -131,8 +132,6 @@
     watchtowerHd: '/assets/models/buildings/scifi_watchtower.glb',
     catwalkHd: '/assets/models/buildings/scifi_catwalk_bridge.glb',
     drone: '/assets/mint_cc0/hover_drone_mint.glb',
-    trooper: '/assets/mint_cc0/scifi_soldier_mint.glb',
-    heavy: '/assets/mint_cc0/mech_assault_mint.glb',
     spider: '/assets/models/characters/spider_walker_hd.glb',
     ammoPod: '/assets/mint_cc0/pickup_ammo_mint.glb',
     healthPod: '/assets/mint_cc0/pickup_medkit_mint.glb',
@@ -711,8 +710,6 @@
         watchtowerHd: null,
         catwalkHd: null,
         drone: null,
-        trooper: null,
-        heavy: null,
         spider: null,
         ammoPod: null,
         healthPod: null,
@@ -1802,13 +1799,11 @@
         ['masterChief', AVAILABLE_GLBS.masterChief, 'model', () => this._upgradePlayerAvatars()],
         ['spartanRig', AVAILABLE_GLBS.spartanRig, 'model', () => this._upgradePlayerAvatars()],
         ['drone', AVAILABLE_GLBS.drone, 'model', null],
-        ['trooper', AVAILABLE_GLBS.trooper, 'model', null],
         ['spider', AVAILABLE_GLBS.spider, 'model', null],
         ['ammoPod', AVAILABLE_GLBS.ammoPod, 'model', () => this._upgradeAmmoPickups()],
         ['healthPod', AVAILABLE_GLBS.healthPod, 'model', () => this._upgradeAmmoPickups()],
         ['shieldPod', AVAILABLE_GLBS.shieldPod, 'model', () => this._upgradeAmmoPickups()],
         ['boostPod', AVAILABLE_GLBS.boostPod, 'model', () => this._upgradeAmmoPickups()],
-        ['heavy', AVAILABLE_GLBS.heavy, 'model', null],
         ['blaster', AVAILABLE_GLBS.blaster, 'model', () => { this.attachBlasterGLB(); this._upgradeWeaponPickups(); this._upgradePlayerAvatars(); }],
         ['shotgun', AVAILABLE_GLBS.shotgun, 'model', () => { this.attachBlasterGLB(); this._upgradeWeaponPickups(); this._upgradePlayerAvatars(); }],
         ['railgun', AVAILABLE_GLBS.railgun, 'model', () => { this.attachBlasterGLB(); this._upgradeWeaponPickups(); this._upgradePlayerAvatars(); }]
@@ -4216,14 +4211,6 @@
       }
     }
 
-    _spawnJumpBurst(pos, colorHex = 0x38e0ff) {
-      const y = pos.y - PLAYER_HEIGHT + 0.3;
-      for (let i = 0; i < 8; i++) {
-        const c = Math.cos(i * Math.PI / 4), n = Math.sin(i * Math.PI / 4);
-        this._spark(pos.x + c * 0.7, y, pos.z + n * 0.7, c * 4.8, 0.6, n * 4.8, colorHex, 0.3, 0.03);
-      }
-    }
-
     handleInteract() {
       if (!this.player || this.player.alive === false) return;
       if (this.nearbyWeaponPickup) {
@@ -6043,6 +6030,12 @@
           this.renderLanLobby();
           this._syncPauseMapAccess();
           if (this.mode === 'playing' || this.mode === 'paused') this.syncRemotePlayersFromRoom(msg.room);
+          // Respawned by the server while this phone was disconnected
+          const self = msg.room.players.find((pl) => pl.id === this.lan.playerId);
+          if (msg.room.mode === 'pvp' && self && self.alive && this._diedAt && this.player && this.player.alive === false
+            && performance.now() - this._diedAt > 1000) {
+            this.handleLanMessage({ type: 'fps_respawn', playerId: self.id, spawnIdx: self.spawnIdx, hp: self.hp });
+          }
           break;
         }
         case 'fps_return_lobby': {
@@ -6188,7 +6181,7 @@
           if (msg.victimId === this.lan.playerId && this.player && this.player.alive !== false) {
             this._onLocalPlayerEliminated(msg.killerName);
           }
-          const killTxt = msg.isHead
+          const killTxt = !msg.killerId ? `سقط ${msg.victimName}` : msg.isHead
             ? `${msg.killerName} ◎ ${msg.victimName}`
             : `${msg.killerName} ✦ ${msg.victimName}`;
           this.pushBattleLog(killTxt, msg.isHead ? 'head' : 'kill');
@@ -6236,6 +6229,9 @@
             this.crosshairEl?.classList.remove('hidden');
             if (this.localAvatar) this.localAvatar.group.visible = this.cameraMode === 'third';
             if (this.audio && this.audio.playRespawn) this.audio.playRespawn();
+            this._diedAt = 0;
+            this.bannerTimer = 0;
+            this.waveBanner?.classList.add('hidden');
             this.showKillBanner('RESPAWNED');
             this.updateHUD();
           } else {
@@ -6265,6 +6261,15 @@
       }
     }
 
+    _updateRespawnCountdown() {
+      if (!this._diedAt) return;
+      const s = Math.max(1, Math.ceil(RESPAWN_SECONDS - (performance.now() - this._diedAt) / 1000));
+      if (s !== this._respawnShown) {
+        this._respawnShown = s;
+        this.showWaveBanner('ELIMINATED', `${this._killedBy ? `BY ${this._killedBy} · ` : ''}RESPAWNING IN ${s}s`);
+      }
+    }
+
     _onLocalPlayerEliminated(killerName = '') {
       if (!this.player) return;
       this.player.alive = false;
@@ -6289,9 +6294,12 @@
       if (this.weaponGroup) this.weaponGroup.visible = false;
       if (this.audio) {
         this.audio.stopShieldAudio();
-        this.audio.scheduleRespawnCountdown(3);
+        this.audio.scheduleRespawnCountdown(RESPAWN_SECONDS);
       }
-      this.showWaveBanner('ELIMINATED', killerName ? `BY ${killerName} · RESPAWNING IN 3s` : 'RESPAWNING IN 3s');
+      this._diedAt = performance.now();
+      this._killedBy = killerName;
+      this._respawnShown = -1;
+      this._updateRespawnCountdown();
     }
 
     // Remote players are drawn INTERP_MS in the past, between two real positions,
@@ -6389,14 +6397,14 @@
       }
     }
 
-    _createEnemyHudEl(label, isHeavy, isAmber) {
+    _createEnemyHudEl(label, isAmber) {
       const el = document.createElement('div');
       el.className = 'enemy-bar';
       const lbl = document.createElement('div');
       lbl.className = 'enemy-bar-label';
       lbl.textContent = label;
       const track = document.createElement('div');
-      track.className = 'enemy-bar-track' + (isHeavy ? ' heavy' : '');
+      track.className = 'enemy-bar-track';
       const fill = document.createElement('div');
       fill.className = 'enemy-bar-fill' + (isAmber ? ' amber' : '');
       track.appendChild(fill);
@@ -6410,13 +6418,11 @@
       const diff = DIFFICULTIES[this.difficulty] || DIFFICULTIES.normal;
       const group = new THREE.Group();
       const hitMeshes = [];
-      let hp, speed, radius, fireCd, scoreVal, yBase, shotSpeed, shotDmg, barY, label, isHeavy = false, isAmber = false;
+      let hp, speed, radius, fireCd, scoreVal, yBase, shotSpeed, shotDmg, barY, label, isAmber = false;
       let rotors = [];
       let spiderLegs = [];
       let spiderTurret = null;
-      let walkUniforms = null;
       let visualRoot = null;
-      const rig = { legL: null, legR: null, torso: null };
       const floorBaseY = spawnY !== null ? spawnY : 0;
 
       if (type === 'drone') {
@@ -6438,27 +6444,7 @@
         hb.userData.hitbox = 'head';
         group.add(hb);
         hitMeshes.push(hb);
-      } else if (type === 'mech') {
-        hp = (230 + this.player.wave * 28) * diff.hpMult;
-        speed = 3.2; radius = 1.45; fireCd = 1.7; scoreVal = 420; yBase = floorBaseY;
-        shotSpeed = 25; shotDmg = 13 * diff.dmgMult; barY = 4.05;
-        label = 'HOSTILE • ASSAULT MECH'; isHeavy = true; isAmber = true;
-
-        if (this.assets.heavy) {
-          const mechObj = this.normalizeClone(this.assets.heavy, { height: 3.6, alignBottom: true, castShadow: true, receiveShadow: true });
-          Object.assign(rig, this._extractBipedRig(mechObj));
-          visualRoot = mechObj;
-          group.add(mechObj);
-        } else {
-          const fb = new THREE.Mesh(new THREE.BoxGeometry(1.9, 3.1, 1.4), new THREE.MeshStandardMaterial({ color: 0x4b5320 }));
-          fb.position.y = 1.55; group.add(fb);
-        }
-
-        const bodyHb = new THREE.Mesh(new THREE.BoxGeometry(2.35, 2.55, 1.8), new THREE.MeshBasicMaterial({ visible: false }));
-        bodyHb.position.y = 1.35; bodyHb.userData.hitbox = 'body'; group.add(bodyHb); hitMeshes.push(bodyHb);
-        const headHb = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.1, 1.3), new THREE.MeshBasicMaterial({ visible: false }));
-        headHb.position.y = 3.05; headHb.userData.hitbox = 'head'; group.add(headHb); hitMeshes.push(headHb);
-      } else if (type === 'spider') {
+      } else {
         hp = (105 + this.player.wave * 14) * diff.hpMult;
         speed = 4.8; radius = 1.25; fireCd = 1.85; scoreVal = 240; yBase = floorBaseY;
         shotSpeed = 22; shotDmg = 12 * diff.dmgMult; barY = 2.35;
@@ -6484,54 +6470,27 @@
         bodyHb.position.y = 1.05; bodyHb.userData.hitbox = 'body'; group.add(bodyHb); hitMeshes.push(bodyHb);
         const headHb = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.65, 1.0), new THREE.MeshBasicMaterial({ visible: false }));
         headHb.position.y = 1.75; headHb.userData.hitbox = 'head'; group.add(headHb); hitMeshes.push(headHb);
-      } else {
-        // Scout Striker
-        hp = (78 + this.player.wave * 10) * diff.hpMult;
-        speed = 6.2 + Math.min(this.player.wave * 0.25, 2.5);
-        radius = 0.9; fireCd = 1.25; scoreVal = 195; yBase = floorBaseY;
-        shotSpeed = 28; shotDmg = 10 * diff.dmgMult; barY = 3.05;
-        label = 'HOSTILE • SCOUT STRIKER';
-
-        if (this.assets.trooper) {
-          const scoutObj = this.normalizeClone(this.assets.trooper, { height: 2.35, alignBottom: true, castShadow: true, receiveShadow: true });
-          Object.assign(rig, this._extractBipedRig(scoutObj));
-          visualRoot = scoutObj;
-          group.add(scoutObj);
-        } else {
-          const fb = new THREE.Mesh(new THREE.BoxGeometry(0.9, 2.2, 0.65), new THREE.MeshStandardMaterial({ color: 0x94a3b8 }));
-          fb.position.y = 1.1; group.add(fb);
-        }
-
-        const bodyHb = new THREE.Mesh(new THREE.BoxGeometry(1.35, 1.85, 1.12), new THREE.MeshBasicMaterial({ visible: false }));
-        bodyHb.position.y = 1.0; bodyHb.userData.hitbox = 'body'; group.add(bodyHb); hitMeshes.push(bodyHb);
-        const headHb = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.78, 0.88), new THREE.MeshBasicMaterial({ visible: false }));
-        headHb.position.y = 2.2; headHb.userData.hitbox = 'head'; group.add(headHb); hitMeshes.push(headHb);
       }
 
       group.position.set(x, yBase, z);
       this.worldScene.add(group);
 
-      const hud = this._createEnemyHudEl(label, isHeavy, isAmber);
+      const hud = this._createEnemyHudEl(label, isAmber);
 
       const enemy = {
         type, group, hitMeshes, hp, maxHp: hp, speed, radius,
-        fireCd, fireTimer: 0.7 + Math.random() * 1.1, burstLeft: 0, burstCd: 0,
+        fireCd, fireTimer: 0.7 + Math.random() * 1.1,
         scoreVal, shotSpeed, shotDmg, yBase, barY,
-        strafeDir: Math.random() < 0.5 ? -1 : 1,
-        strafeTimer: 1.4 + Math.random() * 2.0,
-        dashTimer: 0,
+        ai: { goal: new THREE.Vector3(), timer: 0, hold: 0, pace: 1, stuck: 0, weave: 0, weaveRate: 1 },
         phase: Math.random() * Math.PI * 2,
         vel: new THREE.Vector3(),
         heading: Math.random() * Math.PI * 2,
         rotors,
         spiderLegs,
         spiderTurret,
-        walkUniforms,
         visualRoot,
         walkPhase: Math.random() * Math.PI * 2,
         walkAmp: 0,
-        movePauseTimer: 0,
-        rig,
         hudEl: hud.el,
         hudFill: hud.fill
       };
@@ -6606,10 +6565,7 @@
       }
 
       const r = Math.random();
-      let type = 'striker';
-      if (this.player.wave >= 2 && r > 0.78) type = 'mech';
-      else if (r > 0.56) type = 'spider';
-      else if (r < 0.34) type = 'drone';
+      const type = r < 0.5 ? 'drone' : 'spider';
       this.createEnemy(type, x, z, spawnY);
     }
 
@@ -7019,7 +6975,13 @@
       this.player.shield = Math.max(0, this.player.shield - amount);
       this.player.health = this.player.shield;
       if (this.player.shield <= 0) {
-        this.triggerGameOver(false);
+        if (this.lan.room && this.lan.room.mode === 'pvp') {
+          // Fell out of the map in a match: same death and respawn as being shot
+          this.sendLan({ type: 'fps_self_kill' });
+          this._onLocalPlayerEliminated();
+        } else {
+          this.triggerGameOver(false);
+        }
       }
       this.updateHUD();
     }
@@ -7470,8 +7432,8 @@
         let px = cx + (rx / range) * r, py = cy + (rz / range) * r;
         const dist = Math.hypot(px - cx, py - cy);
         if (dist > r - 4) { px = cx + ((px - cx) / dist) * (r - 4); py = cy + ((py - cy) / dist) * (r - 4); }
-        ctx.fillStyle = e.type === 'mech' ? '#fbbf24' : '#ff4769';
-        ctx.beginPath(); ctx.arc(px, py, e.type === 'mech' ? 4.0 : 3.0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#ff4769';
+        ctx.beginPath(); ctx.arc(px, py, 3.0, 0, Math.PI * 2); ctx.fill();
       });
 
       for (const rp of this.remotePlayers.values()) {
@@ -8360,6 +8322,7 @@
         this.nearbyWeaponPickup = null;
         if (this.localAvatar) this.localAvatar.group.visible = false;
         if (this.weaponGroup) this.weaponGroup.visible = false;
+        this._updateRespawnCountdown();
         this.railScopeEl?.classList.add('hidden');
         this.damageFlash = Math.max(0, this.damageFlash - dt * 2.2);
         this.healFlash = Math.max(0, this.healFlash - dt * 2.2);
@@ -8425,7 +8388,6 @@
         p.onGround = false;
         p.coyoteTimer = 0;
         p.jumpBuffer = 0;
-        this._spawnJumpBurst(p.pos, 0x38e0ff);
         this.audio.playJumpBoost();
       }
 
@@ -8922,15 +8884,8 @@
         const dx = p.pos.x - e.group.position.x;
         const dz = p.pos.z - e.group.position.z;
         const horizDist = Math.hypot(dx, dz);
-        const flatDir = this._tmpVecA.set(dx, 0, dz).normalize();
-        const perp = this._tmpVecB.set(-flatDir.z, 0, flatDir.x);
-
-        e.strafeTimer -= dt;
-        if (e.strafeTimer <= 0) {
-          e.strafeTimer = (e.type === 'striker' ? 0.9 : 1.5) + Math.random() * 1.6;
-          e.strafeDir *= -1;
-          if (e.type === 'striker') e.dashTimer = 0.28;
-        }
+        const steer = this._steerEnemy(e, dt, this._steerVec || (this._steerVec = new THREE.Vector3()));
+        const fromX = e.group.position.x, fromZ = e.group.position.z;
 
         if (e.type === 'drone') {
           // Spinning rotors
@@ -8938,22 +8893,15 @@
             const blade = e.rotors[i].userData.blade;
             if (blade) blade.rotation.y += dt * (i % 2 === 0 ? 34 : -34);
           }
-          // Steering goal: orbit at altitude clamped [4.0, 9.5]
-          const desiredDist = 18;
-          const steerX = (horizDist > desiredDist + 3 ? flatDir.x : horizDist < desiredDist - 4 ? -flatDir.x * 0.6 : 0) + perp.x * e.strafeDir * 0.95;
-          const steerZ = (horizDist > desiredDist + 3 ? flatDir.z : horizDist < desiredDist - 4 ? -flatDir.z * 0.6 : 0) + perp.z * e.strafeDir * 0.95;
-          const targetY = Math.max(e.yBase - 1.2, Math.min(e.yBase + 2.2, e.yBase + Math.sin(this.animTime * 1.6 + e.phase) * 1.3));
-          const steerLen = Math.hypot(steerX, steerZ) || 1;
-          const desiredVx = (steerX / steerLen) * e.speed;
-          const desiredVz = (steerZ / steerLen) * e.speed;
-          const desiredVy = (targetY - e.group.position.y) * 2.4;
-
-          e.vel.x = THREE.MathUtils.lerp(e.vel.x, desiredVx, Math.min(1, dt * 3.0));
-          e.vel.z = THREE.MathUtils.lerp(e.vel.z, desiredVz, Math.min(1, dt * 3.0));
-          e.vel.y = THREE.MathUtils.lerp(e.vel.y, desiredVy, Math.min(1, dt * 3.2));
+          const pace = e.speed * e.ai.pace;
+          const floor = this.mapSpatialIndex ? this.mapSpatialIndex.getFloorY(e.group.position.x, e.group.position.z, e.group.position.y + 0.5, 40) : 0;
+          const lowest = (floor === null ? e.ai.goal.y : floor) + 2.2;
+          const targetY = Math.max(lowest, e.ai.goal.y) + Math.sin(this.animTime * 1.6 + e.phase) * 0.7;
+          e.vel.x = THREE.MathUtils.lerp(e.vel.x, steer.x * pace, Math.min(1, dt * 2.6));
+          e.vel.z = THREE.MathUtils.lerp(e.vel.z, steer.z * pace, Math.min(1, dt * 2.6));
+          e.vel.y = THREE.MathUtils.lerp(e.vel.y, Math.max(-5, Math.min(5, (targetY - e.group.position.y) * 1.8)), Math.min(1, dt * 3.2));
 
           e.group.position.addScaledVector(e.vel, dt);
-          e.group.position.y = Math.max(e.yBase - 1.5, Math.min(e.yBase + 2.6, e.group.position.y));
           this.resolveHorizontalColliders(e.group.position, e.radius, e.group.position.y - 0.8);
 
           // Align forward vector smoothly with velocity (slerp) and bank into turns
@@ -8970,42 +8918,15 @@
             e.group.quaternion.slerp(this._tmpQuat, Math.min(1, dt * 6.0));
           }
         } else {
-          // Ground enemies: natural forward advance, tactical pauses to shoot, and smooth heading turn (no sideways sliding)
-          const desiredDist = e.type === 'mech' ? 19 : e.type === 'spider' ? 16 : 13;
-          const dashMult = e.dashTimer > 0 ? (e.dashTimer -= dt, 1.45) : 1.0;
-
-          let mx = 0;
-          let mz = 0;
-          if (horizDist > desiredDist + 2.5) {
-            // Advance toward player with a subtle flanking curve
-            const weave = e.type === 'mech' ? 0.14 : 0.26;
-            mx = flatDir.x + perp.x * e.strafeDir * weave;
-            mz = flatDir.z + perp.z * e.strafeDir * weave;
-          } else if (horizDist < desiredDist - 4.0) {
-            // Back off slightly if too close
-            mx = -flatDir.x * 0.65 + perp.x * e.strafeDir * 0.25;
-            mz = -flatDir.z * 0.65 + perp.z * e.strafeDir * 0.25;
-          } else {
-            // At combat range: alternate between short tactical repositioning and planting feet to fire
-            e.movePauseTimer -= dt;
-            if (e.movePauseTimer <= -1.2) {
-              e.movePauseTimer = 1.1 + Math.random() * 1.1; // plant & fire window
-            }
-            if (e.movePauseTimer <= 0) {
-              const flankWeight = e.type === 'mech' ? 0.35 : 0.55;
-              mx = perp.x * e.strafeDir * flankWeight + flatDir.x * 0.22;
-              mz = perp.z * e.strafeDir * flankWeight + flatDir.z * 0.22;
-            }
-          }
-
+          // Spider: smoothed run towards its current goal
           const prevX = e.group.position.x;
           const prevZ = e.group.position.z;
-          const mLen = Math.hypot(mx, mz);
-          if (mLen > 0.01) {
-            e.group.position.x += (mx / mLen) * e.speed * dashMult * dt;
-            e.group.position.z += (mz / mLen) * e.speed * dashMult * dt;
-            this.resolveHorizontalColliders(e.group.position, e.radius, e.group.position.y);
-          }
+          const pace = e.speed * e.ai.pace;
+          e.vel.x = THREE.MathUtils.lerp(e.vel.x, steer.x * pace, Math.min(1, dt * 5));
+          e.vel.z = THREE.MathUtils.lerp(e.vel.z, steer.z * pace, Math.min(1, dt * 5));
+          e.group.position.x += e.vel.x * dt;
+          e.group.position.z += e.vel.z * dt;
+          this.resolveHorizontalColliders(e.group.position, e.radius, e.group.position.y);
           const enemyFloorY = this.getFloorHeightAt(e.group.position.x, e.group.position.z, e.group.position.y, e.group.position.y);
           if (enemyFloorY > -500 && (!this.mapSpatialIndex || enemyFloorY >= this.voidKillY)) {
             e.group.position.y = enemyFloorY;
@@ -9025,27 +8946,17 @@
           // Face movement direction when running/repositioning, smoothly turn to face player when planted
           const playerHeading = Math.atan2(dx, dz);
           let targetHeading = playerHeading;
-          if (actualSpeed > 1.0 && mLen > 0.01) {
-            const moveHeading = Math.atan2(movedX, movedZ);
-            // Spiders can run along their movement heading while their dorsal turret tracks the player;
-            // bipeds turn into their stride when moving so they run forward instead of sliding sideways
-            const blend = e.type === 'spider' ? 0.85 : (horizDist > desiredDist + 2.5 ? 0.82 : 0.62);
-            let diffH = moveHeading - playerHeading;
-            while (diffH > Math.PI) diffH -= Math.PI * 2;
-            while (diffH < -Math.PI) diffH += Math.PI * 2;
-            targetHeading = playerHeading + diffH * blend;
-          }
+          if (actualSpeed > 0.6) targetHeading = Math.atan2(movedX, movedZ); // the turret keeps tracking the player
           let hDelta = targetHeading - e.heading;
           while (hDelta > Math.PI) hDelta -= Math.PI * 2;
           while (hDelta < -Math.PI) hDelta += Math.PI * 2;
-          e.heading += hDelta * Math.min(1, dt * (e.type === 'mech' ? 4.5 : 7.5));
+          e.heading += hDelta * Math.min(1, dt * 7.5);
           e.group.rotation.set(0, e.heading, 0);
 
           // Advance walk cycle proportional to actual ground speed
           const targetAmp = Math.min(1, actualSpeed / Math.max(1.5, e.speed * 0.65));
           e.walkAmp = THREE.MathUtils.lerp(e.walkAmp, targetAmp, Math.min(1, dt * 10));
-          const strideRate = e.type === 'mech' ? 1.55 : e.type === 'spider' ? 2.6 : 1.95;
-          e.walkPhase += actualSpeed * strideRate * dt;
+          e.walkPhase += actualSpeed * 2.6 * dt;
 
           // Spider Walker: 6-leg alternating tripod gait + independent dorsal turret tracking
           if (e.spiderLegs.length > 0) {
@@ -9067,42 +8978,19 @@
               e.spiderTurret.rotation.y = THREE.MathUtils.lerp(e.spiderTurret.rotation.y, tDelta, Math.min(1, dt * 8));
             }
           }
-
-          // GPU skeletal walk shader for Mint Soldier & Mech GLBs
-          if (e.walkUniforms) {
-            e.walkUniforms.uWalkPhase.value = e.walkPhase;
-            e.walkUniforms.uWalkAmp.value = e.walkAmp;
-            if (e.visualRoot) {
-              e.visualRoot.rotation.z = Math.sin(e.walkPhase) * (e.type === 'mech' ? 0.032 : 0.045) * e.walkAmp;
-            }
-          }
-
-          // Articulated rigid-joint or crisp non-rubbery body stride animation
-          if (e.rig && (e.rig.legL || e.rig.legR)) {
-            this._animateArticulatedBiped(e.rig, e.walkPhase, e.walkAmp, {
-              onGround: true,
-              strideAmp: e.type === 'mech' ? 0.36 : 0.68
-            });
-          } else if (e.type !== 'spider') {
-            this._animateCrispBodyMotion(e.visualRoot, null, e.walkPhase, e.walkAmp, { onGround: true });
-          }
         }
 
+        // Pushing against a wall or a ledge counts as stuck and makes it choose another way
+        const wanted = Math.hypot(steer.x, steer.z) * e.speed * e.ai.pace * dt;
+        const moved = Math.hypot(e.group.position.x - fromX, e.group.position.z - fromZ);
+        if (wanted > 0 && moved < wanted * 0.25) e.ai.stuck += dt;
+        else e.ai.stuck = Math.max(0, e.ai.stuck - dt);
+
         // Weapons fire
-        if (e.burstLeft > 0) {
-          e.burstCd -= dt;
-          if (e.burstCd <= 0) {
-            this._fireEnemyProjectile(e);
-            e.burstLeft -= 1;
-            e.burstCd = 0.16;
-          }
-        } else {
-          e.fireTimer -= dt;
-          if (e.fireTimer <= 0 && horizDist < 62) {
-            e.fireTimer = e.fireCd * (0.85 + Math.random() * 0.3);
-            this._fireEnemyProjectile(e);
-            if (e.type === 'mech') { e.burstLeft = 2; e.burstCd = 0.16; }
-          }
+        e.fireTimer -= dt;
+        if (e.fireTimer <= 0 && horizDist < 62) {
+          e.fireTimer = e.fireCd * (0.7 + Math.random() * 0.7);
+          this._fireEnemyProjectile(e);
         }
       }
 
@@ -9129,6 +9017,7 @@
           }
         }
         pr.mesh.position.add(step);
+        if (pr.gravity) pr.mesh.lookAt(pr.mesh.position.x + pr.vel.x, pr.mesh.position.y + pr.vel.y, pr.mesh.position.z + pr.vel.z);
         if (pr.mesh.position.distanceTo(p.pos) < 0.92) {
           this.damagePlayer(pr.dmg);
           this.worldScene.remove(pr.mesh);
@@ -9194,9 +9083,95 @@
       if (this._hudAccum >= 0.1) { this._hudAccum = 0; this.updateHUD(); }
     }
 
+    // Give an enemy somewhere new to go: any direction around the player, any distance, any pace.
+    _pickEnemyGoal(e) {
+      const a = e.ai, pos = e.group.position, p = this.player.pos;
+      const drone = e.type === 'drone';
+      const near = drone ? 6 : 5, far = drone ? 30 : 26;
+      const bearing = Math.atan2(pos.x - p.x, pos.z - p.z);
+      a.timer = 1.6 + Math.random() * 3.6;
+      a.pace = 0.65 + Math.random() * 0.8;
+      a.weave = Math.random() * 0.9;
+      a.weaveRate = 0.8 + Math.random() * 2.4;
+      a.hold = Math.random() < (drone ? 0.15 : 0.22) ? 0.3 + Math.random() * 0.9 : 0;
+      a.stuck = 0;
+      for (let i = 0; i < 8; i++) {
+        let gx, gz;
+        if (Math.random() < 0.3 || i > 5) { // wander from where it stands, also the way out of dead ends
+          const t = Math.random() * 6.283, r = 5 + Math.random() * 10;
+          gx = pos.x + Math.sin(t) * r; gz = pos.z + Math.cos(t) * r;
+        } else { // move around the player, usually to another side
+          const t = bearing + (Math.random() - 0.5) * 3.6, r = near + Math.random() * (far - near);
+          gx = p.x + Math.sin(t) * r; gz = p.z + Math.cos(t) * r;
+        }
+        let gy = pos.y;
+        if (this.mapSpatialIndex) {
+          const floor = this.mapSpatialIndex.getFloorY(gx, gz, Math.max(pos.y, p.y) + 2, 30);
+          if (floor === null || floor < this.voidKillY) continue;
+          gy = floor;
+          const dx = gx - pos.x, dz = gz - pos.z, d = Math.hypot(dx, dz) || 1;
+          // The first few metres must be free of walls
+          if (this.mapSpatialIndex.raycastWalls(pos.x, pos.y + (drone ? 0 : 1), pos.z, dx / d, dz / d, Math.min(d, 5)) < 5 && i < 7) continue;
+        }
+        if (drone) {
+          const roof = this.mapSpatialIndex && this.mapSpatialIndex.raycastAll(gx, gy + 0.5, gz, 0, 1, 0, 10);
+          const room = roof ? roof.distance - 1.2 : 9;
+          if (room < 2.4) continue;
+          gy += Math.min(room, 2.6 + Math.random() * 5.5);
+        }
+        a.goal.set(gx, gy, gz);
+        return;
+      }
+      a.goal.copy(pos);
+    }
+
+    // Shared steering: returns the wanted horizontal direction in out, or zero while holding
+    _steerEnemy(e, dt, out) {
+      const a = e.ai, pos = e.group.position;
+      a.timer -= dt;
+      const gx = a.goal.x - pos.x, gz = a.goal.z - pos.z;
+      const dist = Math.hypot(gx, gz);
+      if (a.timer <= 0 || dist < 1.3 || a.stuck > 0.45) {
+        this._pickEnemyGoal(e);
+        return out.set(0, 0, 0);
+      }
+      if (a.hold > 0) { a.hold -= dt; return out.set(0, 0, 0); }
+      const s = Math.sin(this.animTime * a.weaveRate + e.phase) * a.weave; // curved, uneven path
+      return out.set(gx / dist - (gz / dist) * s, 0, gz / dist + (gx / dist) * s).normalize();
+    }
+
+    // Comet-shaped bolt pointing along +Z: white-hot centre fading to a soft coloured edge, one draw call
+    _createEnemyBolt(type) {
+      if (!this._boltParts) {
+        const profile = [[0, -1.15], [0.03, -0.75], [0.07, -0.35], [0.12, -0.05], [0.14, 0.08], [0.115, 0.17], [0.06, 0.225], [0, 0.24]]
+          .map(([x, y]) => new THREE.Vector2(x, y));
+        const geo = new THREE.LatheGeometry(profile, 10);
+        geo.rotateX(Math.PI / 2);
+        const mat = (hex) => new THREE.ShaderMaterial({
+          uniforms: { c: { value: new THREE.Color(hex) } },
+          vertexShader: `varying vec3 vN; varying vec3 vV; varying float vT;
+            void main() {
+              vec4 p = modelViewMatrix * vec4(position, 1.0);
+              vN = normalMatrix * normal; vV = -p.xyz; vT = smoothstep(-1.15, 0.0, position.z);
+              gl_Position = projectionMatrix * p;
+            }`,
+          fragmentShader: `uniform vec3 c; varying vec3 vN; varying vec3 vV; varying float vT;
+            void main() {
+              float f = abs(dot(normalize(vN), normalize(vV)));
+              gl_FragColor = vec4(mix(c, vec3(1.0), smoothstep(0.62, 0.95, f) * vT), pow(f, 1.4) * (0.15 + 0.85 * vT));
+            }`,
+          transparent: true, depthWrite: false
+        });
+        this._boltParts = { geo, drone: mat(0xff2020), spider: mat(0x5cf01a) };
+      }
+      const bolt = new THREE.Mesh(this._boltParts.geo, this._boltParts[type]);
+      if (type === 'spider') bolt.scale.set(1.7, 1.7, 0.95);
+      return bolt;
+    }
+
     _fireEnemyProjectile(e) {
       const start = e.group.position.clone();
-      start.y += e.type === 'drone' ? 0 : e.type === 'mech' ? 2.15 : e.type === 'spider' ? 1.4 : 1.65;
+      start.y += e.type === 'drone' ? 0 : 1.4;
       const aim = this.player.pos.clone();
       aim.y -= 0.22;
       const toPlayer = new THREE.Vector3().subVectors(aim, start);
@@ -9212,11 +9187,9 @@
       sDir.z += (Math.random() - 0.5) * 0.05;
       sDir.normalize();
 
-      const col = e.type === 'mech' ? 0xffb84d : e.type === 'spider' ? 0xf97316 : 0xff4769;
-      if (!this._shotGeo) { this._shotGeo = new THREE.SphereGeometry(0.15, 8, 8); this._shotMats = {}; }
-      const pMesh = new THREE.Mesh(this._shotGeo, this._shotMats[col] || (this._shotMats[col] = new THREE.MeshBasicMaterial({ color: col })));
-      if (e.type === 'mech') pMesh.scale.setScalar(1.45);
+      const pMesh = this._createEnemyBolt(e.type);
       pMesh.position.copy(start);
+      pMesh.lookAt(start.x + sDir.x, start.y + sDir.y, start.z + sDir.z);
       this.worldScene.add(pMesh);
       this.enemyProjectiles.push({
         mesh: pMesh,

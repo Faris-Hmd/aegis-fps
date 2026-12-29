@@ -748,17 +748,14 @@
       this._playSample('timer_beep', { gain: 0.55, bus: 'weapon' });
     }
 
-    scheduleRespawnCountdown(seconds = 3) {
+    // Silent wait, then one beep per second for the last 3 seconds; playRespawn() sounds on respawn
+    scheduleRespawnCountdown(seconds) {
       this.clearRespawnTimer();
-      const s = Math.max(1, Math.round(seconds));
-      for (let i = 0; i < s; i++) {
-        const delayMs = i * 1000;
-        const isLast = i === s - 1;
-        const id = setTimeout(() => {
-          if (isLast) this.playRespawnCountdown();
+      for (let left = Math.min(3, seconds); left >= 1; left--) {
+        this._respawnTimers.push(setTimeout(() => {
+          if (left === 1) this.playRespawnCountdown();
           else this.playTimerBeep();
-        }, delayMs);
-        this._respawnTimers.push(id);
+        }, (seconds - left) * 1000));
       }
     }
 
