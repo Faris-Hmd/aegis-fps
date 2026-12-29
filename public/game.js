@@ -7518,6 +7518,7 @@
     }
 
     startGame(spawnIdx = 0) {
+      navigator.wakeLock?.request('screen').catch(() => {}); // keep the phone screen on in the browser
       this._prewarmAmmoScreen();
       // Build shaders now (hidden sparks and weapons included) so the first shot does not stall
       this.renderer.compile(this.worldScene, this.worldCamera);

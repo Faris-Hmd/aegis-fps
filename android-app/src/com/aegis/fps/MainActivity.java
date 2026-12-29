@@ -1,11 +1,14 @@
 package com.aegis.fps;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Browser;
+import android.view.Gravity;
 import android.view.Display;
 import android.view.View;
 import android.view.Window;
@@ -18,12 +21,17 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 public class MainActivity extends Activity {
-    private static final int PORT = 3005;
     private static final int FILE_CHOOSER_REQ = 4092;
-    private AegisLanServer server;
+    private static final String CHROME = "com.android.chrome";
+    private int port;
+    private TextView status;
     private WebView webView;
+    private static final int BACKGROUND = Color.parseColor("#050a12");
     private ValueCallback<Uri[]> fileChooserCallback = null;
 
     @Override
@@ -32,19 +40,85 @@ public class MainActivity extends Activity {
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
-        // Start embedded HTTP + WebSocket LAN server (100% self-contained inside APK)
-        server = new AegisLanServer(PORT, getAssets());
-        try {
-            server.start();
-        } catch (Exception e) {
-            try {
-                server = new AegisLanServer(0, getAssets());
-                server.start();
-            } catch (Exception ignored) {}
-        }
+        // The server runs inside this app; the game opens in Chrome, because this app's own web view
+        // was measured at about 30 FPS on a phone where Chrome reached 120.
+        port = GameService.ensureServer(this);
+        Intent service = new Intent(this, GameService.class);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service);
+        else startService(service);
 
+        showLauncher();
+        applyImmersive();
+        if (savedInstanceState == null) openInChrome();
+    }
+
+    private void showLauncher() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setBackgroundColor(BACKGROUND);
+
+        TextView title = new TextView(this);
+        title.setText(R.string.app_name);
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(30);
+        title.setGravity(Gravity.CENTER);
+        box.addView(title);
+
+        status = new TextView(this);
+        status.setTextColor(Color.parseColor("#8fb7c9"));
+        status.setTextSize(14);
+        status.setGravity(Gravity.CENTER);
+        status.setText(port > 0 ? "خادم اللعبة يعمل. أبقِ التطبيق مفتوحاً أثناء اللعب." : "تعذّر تشغيل خادم اللعبة.");
+        box.addView(status);
+
+        addButton(box, "العب في Chrome (الأسرع)", v -> openInChrome());
+        addButton(box, "العب داخل التطبيق", v -> openInside());
+        addButton(box, "إيقاف الخادم والخروج", v -> {
+            stopService(new Intent(this, GameService.class));
+            GameService.stopServer();
+            finishAndRemoveTask();
+        });
+        setContentView(box);
+    }
+
+    private void addButton(LinearLayout box, String text, View.OnClickListener onClick) {
+        float dp = getResources().getDisplayMetrics().density;
+        Button button = new Button(this);
+        button.setText(text);
+        button.setTextSize(16);
+        button.setAllCaps(false);
+        button.setOnClickListener(onClick);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams((int) (300 * dp), (int) (54 * dp));
+        lp.topMargin = (int) (12 * dp);
+        box.addView(button, lp);
+    }
+
+    private String gameUrl() {
+        return "http://127.0.0.1:" + port + "/";
+    }
+
+    private void openInChrome() {
+        if (port <= 0) return;
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(gameUrl()));
+        intent.putExtra(Browser.EXTRA_APPLICATION_ID, getPackageName()); // reuse the same tab every time
+        intent.setPackage(CHROME);
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException noChrome) {
+            intent.setPackage(null);
+            try {
+                startActivity(intent);
+            } catch (ActivityNotFoundException noBrowser) {
+                status.setText("لم يتم العثور على متصفح. العب داخل التطبيق.");
+            }
+        }
+    }
+
+    private void openInside() {
+        if (port <= 0) return;
         webView = new WebView(this);
-        webView.setBackgroundColor(Color.parseColor("#050a12"));
+        webView.setBackgroundColor(BACKGROUND);
 
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
@@ -85,7 +159,20 @@ public class MainActivity extends Activity {
         setContentView(webView);
         applyImmersive();
 
-        webView.loadUrl("http://127.0.0.1:" + server.getPort() + "/");
+        webView.loadUrl(gameUrl());
+    }
+
+    private void closeInside() {
+        if (webView == null) return;
+        showLauncher();
+        webView.destroy();
+        webView = null;
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (webView != null) closeInside();
+        else super.onBackPressed();
     }
 
     @Override
@@ -167,7 +254,6 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        if (server != null) server.stop();
         if (webView != null) webView.destroy();
     }
 }
