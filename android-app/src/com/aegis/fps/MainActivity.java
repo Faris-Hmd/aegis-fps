@@ -97,9 +97,18 @@ public class MainActivity extends Activity {
         return "http://127.0.0.1:" + port + "/";
     }
 
+    // Chrome ran at a steady 120 FPS from a LAN address but unevenly from 127.0.0.1 (cause not known),
+    // so use this phone's own Wi-Fi address when it has one. Mobile data addresses are skipped.
+    private String chromeUrl() {
+        for (String ip : AegisLanServer.getLanIPs()) {
+            if (ip.startsWith("192.168.") || ip.matches("172\\.(1[6-9]|2\\d|3[01])\\..*")) return "http://" + ip + ":" + port + "/";
+        }
+        return gameUrl();
+    }
+
     private void openInChrome() {
         if (port <= 0) return;
-        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(gameUrl()));
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(chromeUrl()));
         intent.putExtra(Browser.EXTRA_APPLICATION_ID, getPackageName()); // reuse the same tab every time
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); // Chrome runs as its own app, not inside this one
         intent.setPackage(CHROME);

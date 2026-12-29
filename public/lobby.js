@@ -455,8 +455,9 @@
     });
 
     // PWA Service Worker & Install prompt button
+    // The game always runs next to its server, so an offline cache only adds work between them
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/sw.js').catch(() => {});
+      navigator.serviceWorker.getRegistrations().then((list) => list.forEach((r) => r.unregister())).catch(() => {});
     }
     let deferredInstallPrompt = null;
     const installBtn = document.getElementById('btn-install-app');
