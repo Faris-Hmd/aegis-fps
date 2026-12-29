@@ -110,11 +110,290 @@
     };
     syncMapHero(document.querySelector('.al-map-card-lg.active')?.dataset.map || 'meadow');
 
-    document.querySelectorAll('.map-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const m = btn.dataset.map;
-        if (m && MAP_META[m]) syncMapHero(m);
+    document.addEventListener('click', (ev) => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest('.map-btn') : null;
+      if (!btn || ev.target.closest('.al-map-del-btn')) return;
+      const m = btn.dataset.map;
+      if (m && MAP_META[m]) syncMapHero(m);
+    });
+
+    // === Custom GLB Map Importer (Server API + IndexedDB APK fallback) ===
+    const CMAP_DB = 'aegis-custom-maps';
+    const CMAP_STORE = 'maps';
+    const localBlobUrls = new Map();
+    const escapeAttr = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    const openDb = () => new Promise((resolve, reject) => {
+      if (!window.indexedDB) { reject(new Error('IndexedDB unavailable')); return; }
+      const req = indexedDB.open(CMAP_DB, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(CMAP_STORE)) req.result.createObjectStore(CMAP_STORE, { keyPath: 'id' });
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const idbList = async () => {
+      try {
+        const db = await openDb();
+        return await new Promise((resolve, reject) => {
+          const r = db.transaction(CMAP_STORE, 'readonly').objectStore(CMAP_STORE).getAll();
+          r.onsuccess = () => resolve(r.result || []);
+          r.onerror = () => reject(r.error);
+        });
+      } catch (_) { return []; }
+    };
+    const idbSave = async (entry) => {
+      const db = await openDb();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(CMAP_STORE, 'readwrite');
+        tx.objectStore(CMAP_STORE).put(entry);
+        tx.oncomplete = () => resolve(entry);
+        tx.onerror = () => reject(tx.error);
       });
+    };
+    const idbDelete = async (id) => {
+      const db = await openDb();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(CMAP_STORE, 'readwrite');
+        tx.objectStore(CMAP_STORE).delete(id);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error);
+      });
+    };
+    const bufToBase64 = (buf) => {
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      const step = 0x8000;
+      for (let i = 0; i < bytes.length; i += step) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+      }
+      return btoa(bin);
+    };
+
+    const BUILTIN_IDS = new Set(['meadow', 'guardian_full', 'haven', 'arena', 'blockout']);
+    async function refreshCustomMaps(selectId = null) {
+      let serverMaps = [];
+      try {
+        const resp = await fetch('/api/custom-maps', { cache: 'no-store' });
+        if (resp.ok && (resp.headers.get('content-type') || '').includes('application/json')) {
+          const data = await resp.json();
+          if (Array.isArray(data.maps)) serverMaps = data.maps.map((m) => ({ ...m, storage: 'server' }));
+        }
+      } catch (_) {}
+
+      const localRaw = await idbList();
+      const localMaps = localRaw.map((m) => {
+        let blobUrl = localBlobUrls.get(m.id);
+        if (!blobUrl && m.glbBuffer) {
+          blobUrl = URL.createObjectURL(new Blob([m.glbBuffer], { type: 'model/gltf-binary' }));
+          localBlobUrls.set(m.id, blobUrl);
+        }
+        return {
+          id: m.id,
+          name: m.name,
+          desc: m.desc || 'خريطة GLB مستوردة مع تصادم تلقائي.',
+          glbUrl: blobUrl,
+          thumb: m.thumb || '/img/fps-map-blockout.webp?v=2',
+          maxDim: Number(m.maxDim) || 180,
+          storage: 'local'
+        };
+      }).filter((m) => m.glbUrl);
+
+      const allCustom = [...serverMaps, ...localMaps];
+      for (const k of Object.keys(MAP_META)) {
+        if (!BUILTIN_IDS.has(k)) delete MAP_META[k];
+      }
+      for (const m of allCustom) {
+        MAP_META[m.id] = {
+          title: m.name,
+          desc: m.desc || 'خريطة GLB مستوردة مع تصادم تلقائي.',
+          img: m.thumb || '/img/fps-map-blockout.webp?v=2'
+        };
+      }
+      window.AegisCustomMaps?.register(allCustom);
+
+      document.querySelectorAll('.custom-map-card, .pause-custom-map-btn').forEach((el) => el.remove());
+      document.querySelectorAll('.al-map-grid-lg').forEach((grid) => {
+        for (const m of allCustom) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'map-btn al-map-card-lg custom-map-card';
+          btn.dataset.map = m.id;
+          btn.innerHTML = `<span class="al-map-del-btn" data-del-id="${escapeAttr(m.id)}" data-storage="${m.storage}" title="حذف الخريطة">×</span><img src="${escapeAttr(m.thumb || '/img/fps-map-blockout.webp?v=2')}" alt="${escapeAttr(m.name)}" draggable="false"><span class="al-mc-meta"><strong>${escapeAttr(m.name)}</strong></span>`;
+          grid.appendChild(btn);
+        }
+      });
+      document.querySelectorAll('.pause-map-switch').forEach((row) => {
+        for (const m of allCustom) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'map-btn pause-custom-map-btn';
+          btn.dataset.map = m.id;
+          btn.textContent = m.name;
+          row.appendChild(btn);
+        }
+      });
+
+      if (window.FpsMiniGame) {
+        window.FpsMiniGame.mapBtns = Array.from(document.querySelectorAll('.map-btn'));
+      }
+      if (selectId && MAP_META[selectId]) {
+        syncMapHero(selectId);
+        document.querySelectorAll('.map-btn').forEach((b) => b.classList.toggle('active', b.dataset.map === selectId));
+        if (window.FpsMiniGame && typeof window.FpsMiniGame._switchRoomMap === 'function') {
+          window.FpsMiniGame._switchRoomMap(selectId);
+        }
+      }
+    }
+    refreshCustomMaps();
+
+    document.addEventListener('click', async (ev) => {
+      const del = ev.target && ev.target.closest ? ev.target.closest('.al-map-del-btn') : null;
+      if (!del) return;
+      ev.stopPropagation();
+      ev.preventDefault();
+      const id = del.dataset.delId;
+      const isLocal = del.dataset.storage === 'local';
+      if (!id) return;
+      try {
+        if (isLocal) {
+          await idbDelete(id);
+          const u = localBlobUrls.get(id);
+          if (u) { URL.revokeObjectURL(u); localBlobUrls.delete(id); }
+        } else {
+          await fetch(`/api/custom-maps/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        }
+        await refreshCustomMaps();
+        if (window.FpsMiniGame && window.FpsMiniGame.currentMap === id) {
+          window.FpsMiniGame._switchRoomMap('meadow');
+          syncMapHero('meadow');
+        }
+      } catch (_) {}
+    });
+
+    const importModal = document.getElementById('al-import-map-modal');
+    const importName = document.getElementById('import-map-name');
+    const importFile = document.getElementById('import-map-file');
+    const importThumb = document.getElementById('import-map-thumb');
+    const importMaxDim = document.getElementById('import-map-maxdim');
+    const importPreview = document.getElementById('import-map-preview');
+    const importStatus = document.getElementById('import-map-status');
+    const btnSaveImport = document.getElementById('btn-save-import-map');
+
+    let pendingGlb = null;
+    let customThumbUrl = null;
+
+    const resetImport = () => {
+      pendingGlb = null;
+      customThumbUrl = null;
+      if (importName) importName.value = '';
+      if (importFile) importFile.value = '';
+      if (importThumb) importThumb.value = '';
+      if (importMaxDim) importMaxDim.value = '180';
+      if (importPreview) importPreview.src = '/img/fps-map-blockout.webp?v=2';
+      if (importStatus) importStatus.textContent = 'اختر ملف .glb — التصادم والأرضية يُضبطان تلقائياً';
+      if (btnSaveImport) btnSaveImport.disabled = true;
+    };
+
+    document.getElementById('btn-open-import-map')?.addEventListener('click', () => {
+      resetImport();
+      importModal?.classList.remove('hidden');
+    });
+    document.getElementById('btn-close-import-map')?.addEventListener('click', () => importModal?.classList.add('hidden'));
+    document.getElementById('btn-cancel-import-map')?.addEventListener('click', () => importModal?.classList.add('hidden'));
+
+    importFile?.addEventListener('change', async () => {
+      const f = importFile.files?.[0];
+      if (!f) return;
+      if (importStatus) importStatus.textContent = 'جاري تجهيز الخريطة وإنشاء المعاينة...';
+      if (btnSaveImport) btnSaveImport.disabled = true;
+      try {
+        const buf = await f.arrayBuffer();
+        const autoThumb = window.AegisCustomMaps?.captureThumbnail
+          ? await window.AegisCustomMaps.captureThumbnail(buf.slice(0))
+          : null;
+        pendingGlb = { buffer: buf, base64: bufToBase64(buf), autoThumb };
+        if (importName && !importName.value.trim()) {
+          importName.value = f.name.replace(/\.(glb|gltf)$/i, '').replace(/[_-]+/g, ' ').slice(0, 40);
+        }
+        if (importPreview) importPreview.src = customThumbUrl || autoThumb || '/img/fps-map-blockout.webp?v=2';
+        const mb = (buf.byteLength / (1024 * 1024)).toFixed(1);
+        if (importStatus) importStatus.textContent = `جاهزة للحفظ (${mb} MB) • التصادم تلقائي`;
+        if (btnSaveImport) btnSaveImport.disabled = false;
+      } catch (err) {
+        pendingGlb = null;
+        if (importStatus) importStatus.textContent = 'تعذر قراءة الملف: ' + (err?.message || '');
+      }
+    });
+
+    importThumb?.addEventListener('change', () => {
+      const f = importThumb.files?.[0];
+      if (!f) {
+        customThumbUrl = null;
+        if (importPreview) importPreview.src = pendingGlb?.autoThumb || '/img/fps-map-blockout.webp?v=2';
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        customThumbUrl = String(reader.result || '');
+        if (importPreview) importPreview.src = customThumbUrl;
+      };
+      reader.readAsDataURL(f);
+    });
+
+    btnSaveImport?.addEventListener('click', async () => {
+      if (!pendingGlb) return;
+      const name = (importName?.value || '').trim();
+      if (!name) {
+        if (importStatus) importStatus.textContent = 'اكتب اسم الخريطة أولاً';
+        importName?.focus();
+        return;
+      }
+      const maxDim = Number(importMaxDim?.value) || 180;
+      const thumbDataUrl = customThumbUrl || pendingGlb.autoThumb || null;
+      btnSaveImport.disabled = true;
+      if (importStatus) importStatus.textContent = 'جاري حفظ الخريطة...';
+
+      let savedId = null;
+      try {
+        const resp = await fetch('/api/custom-maps', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name,
+            glbBase64: pendingGlb.base64,
+            thumbDataUrl,
+            maxDim
+          })
+        });
+        if (resp.ok && (resp.headers.get('content-type') || '').includes('application/json')) {
+          const data = await resp.json();
+          if (data.ok && data.map?.id) savedId = data.map.id;
+        }
+      } catch (_) {}
+
+      if (!savedId) {
+        try {
+          const id = `local_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          await idbSave({
+            id,
+            name,
+            desc: 'خريطة GLB مستوردة مع تصادم تلقائي.',
+            glbBuffer: pendingGlb.buffer,
+            thumb: thumbDataUrl || '/img/fps-map-blockout.webp?v=2',
+            maxDim,
+            createdAt: Date.now()
+          });
+          savedId = id;
+        } catch (err) {
+          if (importStatus) importStatus.textContent = 'خطأ في الحفظ: ' + (err?.message || '');
+          btnSaveImport.disabled = false;
+          return;
+        }
+      }
+
+      importModal?.classList.add('hidden');
+      await refreshCustomMaps(savedId);
     });
 
     // Home -> Solo

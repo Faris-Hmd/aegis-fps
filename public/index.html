@@ -273,6 +273,7 @@
           <div class="al-seg al-solo-mode-inline" id="al-solo-mode-seg">
             <button type="button" class="al-seg-btn active" data-gamemode="survival">موجات البقاء</button>
             <button type="button" class="al-seg-btn" data-gamemode="timed">تحدي 3 دقائق</button>
+            <button type="button" class="al-import-map-btn" id="btn-open-import-map">＋ استيراد GLB</button>
           </div>
         </div>
 
@@ -541,6 +542,48 @@
       </div>
     </div>
 
+    <!-- Custom GLB Map Importer Modal -->
+    <div id="al-import-map-modal" class="al-modal hidden" role="dialog" aria-modal="true" aria-labelledby="al-import-title">
+      <div class="al-modal-card al-import-card" dir="rtl">
+        <div class="al-modal-head">
+          <h3 id="al-import-title">استيراد خريطة GLB</h3>
+          <button type="button" class="al-close-x" id="btn-close-import-map" aria-label="إغلاق">×</button>
+        </div>
+        <div class="al-import-body">
+          <div class="al-import-preview-wrap">
+            <img id="import-map-preview" src="/img/fps-map-blockout.webp?v=2" alt="معاينة الخريطة">
+            <span class="al-import-status" id="import-map-status">اختر ملف .glb — التصادم والأرضية يُضبطان تلقائياً</span>
+          </div>
+          <label class="al-import-field">
+            <span>اسم الخريطة</span>
+            <input type="text" id="import-map-name" maxlength="40" placeholder="مثال: قاعدة الصحراء">
+          </label>
+          <label class="al-import-field">
+            <span>ملف الخريطة (.glb)</span>
+            <input type="file" id="import-map-file" accept=".glb,.gltf">
+          </label>
+          <div class="al-import-row">
+            <label class="al-import-field">
+              <span>صورة مصغّرة (اختياري)</span>
+              <input type="file" id="import-map-thumb" accept="image/*">
+            </label>
+            <label class="al-import-field">
+              <span>حجم الخريطة</span>
+              <select id="import-map-maxdim">
+                <option value="145">متوسطة (145m)</option>
+                <option value="180" selected>كبيرة (180m)</option>
+                <option value="240">ضخمة (240m)</option>
+              </select>
+            </label>
+          </div>
+          <div class="al-import-actions">
+            <button type="button" class="btn-secondary" id="btn-cancel-import-map">إلغاء</button>
+            <button type="button" class="al-deploy-btn al-deploy-inline" id="btn-save-import-map" disabled>حفظ الخريطة</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Portrait Orientation Guard -->
     <div id="rotate-guard" class="rotate-guard" role="alert">
       <div class="rg-card">
@@ -558,7 +601,7 @@
   <script src="/vendor/GLTFLoader.js"></script>
   <script src="/audio.js?v=12"></script>
   <script src="/guardianLighting.js?v=3"></script>
-  <script src="/game.js?v=126"></script>
-  <script src="/lobby.js?v=11"></script>
+  <script src="/game.js?v=127"></script>
+  <script src="/lobby.js?v=12"></script>
 </body>
 </html>

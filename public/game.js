@@ -98,6 +98,22 @@
     }
   ];
 
+  const CUSTOM_MAP_REGISTRY = new Map();
+  function isValidMapId(id) {
+    return ['meadow', 'guardian', 'guardian_full', 'guardian_h3', 'haven', 'arena', 'blockout'].includes(id)
+      || CUSTOM_MAP_REGISTRY.has(id);
+  }
+  function getCustomMapMeta(id) {
+    const m = CUSTOM_MAP_REGISTRY.get(id);
+    if (!m) return null;
+    return {
+      key: `custom_${m.id}`,
+      url: m.glbUrl,
+      opts: { maxDim: Number(m.maxDim) || 180 },
+      label: `جاري تحميل ${m.name}...`
+    };
+  }
+
   // Assets present in public/assets/models/ (HD Meadow-City pack) + public/models/
   const AVAILABLE_GLBS = {
     groundTile: '/assets/models/environment/meadow_city_ground_tile.glb',
@@ -1509,7 +1525,7 @@
 
     ensureReadyForMap(mapId, opts = {}) {
       const showOverlay = opts.showOverlay !== false;
-      const targetMap = ['meadow', 'guardian', 'guardian_full', 'guardian_h3', 'haven', 'arena', 'blockout'].includes(mapId)
+      const targetMap = isValidMapId(mapId)
         ? mapId
         : (this.currentMap || 'meadow');
       const token = ++this._loadReadyToken;
@@ -1523,7 +1539,7 @@
         haven: { key: 'havenMap', url: AVAILABLE_GLBS.havenMap, opts: { fixedScale: 0.9 }, label: 'Halo Haven' },
         arena: { key: 'arenaMap', url: AVAILABLE_GLBS.arenaMap, opts: { fixedScale: 0.9 }, label: 'Arena HD' },
         blockout: { key: 'blockoutMap', url: AVAILABLE_GLBS.blockoutMap, opts: { maxDim: 180 }, label: 'Level Blockout' }
-      }[targetMap];
+      }[targetMap] || getCustomMapMeta(targetMap);
 
       const tasks = [];
 
@@ -2529,7 +2545,7 @@
       }
 
       // Calibrate PBR response on original textures so floors & walls look natural under the improved lighting/shadows.
-      if (mapId === 'blockout') {
+      if (mapId === 'blockout' || CUSTOM_MAP_REGISTRY.has(mapId)) {
         const wb = new THREE.Box3().setFromObject(worldObj);
         this.mapBounds = {
           minX: wb.min.x,
@@ -2647,7 +2663,7 @@
             maxZ: floorBox.max.z
           };
         }
-      } else if (mapId === 'blockout') {
+      } else if (mapId === 'blockout' || CUSTOM_MAP_REGISTRY.has(mapId)) {
         for (const m of meshes) {
           const mat = m.material;
           if (!mat) continue;
@@ -3133,8 +3149,7 @@
       this.mapBounds = null;
       this.arenaSpawnPoints = [];
       this.voidKillY = -16;
-      const validMaps = ['meadow', 'guardian', 'guardian_full', 'guardian_h3', 'haven', 'arena', 'blockout'];
-      this.currentMap = validMaps.includes(mapId) ? mapId : 'meadow';
+      this.currentMap = isValidMapId(mapId) ? mapId : 'meadow';
       this._builtMapId = this.currentMap;
       localStorage.setItem(STORAGE_KEY_MAP, this.currentMap);
       this.clearMap();
@@ -3148,7 +3163,8 @@
         blockout: 'بلوك أوت · LEVEL BLOCKOUT'
       };
       if (this.radarLabel) {
-        this.radarLabel.textContent = radarNames[this.currentMap] || 'الشلال · CREEK FALLS';
+        const cm = CUSTOM_MAP_REGISTRY.get(this.currentMap);
+        this.radarLabel.textContent = radarNames[this.currentMap] || (cm ? `${cm.name} · CUSTOM GLB` : 'الشلال · CREEK FALLS');
       }
 
       const isCity = this.currentMap === 'city';
@@ -3368,7 +3384,7 @@
           haven: { key: 'havenMap', url: AVAILABLE_GLBS.havenMap, opts: { fixedScale: 0.9 }, label: 'جاري تحميل Halo Haven (9.5MB)...' },
           arena: { key: 'arenaMap', url: AVAILABLE_GLBS.arenaMap, opts: { fixedScale: 0.9 }, label: 'جاري تحميل Arena (11MB)...' },
           blockout: { key: 'blockoutMap', url: AVAILABLE_GLBS.blockoutMap, opts: { maxDim: 180 }, label: 'جاري تحميل Level Blockout (4.5MB)...' }
-        }[this.currentMap];
+        }[this.currentMap] || getCustomMapMeta(this.currentMap);
 
         if (mapCfg) {
           if (this.assets[mapCfg.key]) {
@@ -5692,8 +5708,8 @@
     }
 
     _switchRoomMap(nextMap, { fromServer = false } = {}) {
-      const validMaps = ['meadow', 'guardian', 'guardian_full', 'guardian_h3', 'haven', 'arena', 'blockout'];
-      const target = validMaps.includes(nextMap) ? nextMap : 'meadow';
+      const target = isValidMapId(nextMap) ? nextMap : 'meadow';
+      this.mapBtns = Array.from(document.querySelectorAll('.map-btn'));
       this.mapBtns.forEach((b) => b.classList.toggle('active', b.dataset.map === target));
       if (target === this.currentMap && !fromServer) return;
       this.currentMap = target;
@@ -7685,16 +7701,17 @@
       this.addListener(this.btnWeaponSwitch, 'click', doSwitchWeapon);
       this.addListener(this.btnWeaponSwitch, 'touchstart', doSwitchWeapon, { passive: false });
 
-      this.mapBtns.forEach((btn) => {
-        this.addListener(btn, 'click', () => {
-          const m = btn.dataset.map;
-          if (this.lan.room && this.lan.room.hostId !== this.lan.playerId) return;
-          if (m === this.currentMap) return;
-          this._switchRoomMap(m);
-          if (this.lan.room && this.lan.room.hostId === this.lan.playerId) {
-            this.sendLan({ type: 'fps_settings', map: m });
-          }
-        });
+      this.addListener(document, 'click', (ev) => {
+        const btn = ev.target && ev.target.closest ? ev.target.closest('.map-btn') : null;
+        if (!btn) return;
+        const m = btn.dataset.map;
+        if (!m) return;
+        if (this.lan.room && this.lan.room.hostId !== this.lan.playerId) return;
+        if (m === this.currentMap) return;
+        this._switchRoomMap(m);
+        if (this.lan.room && this.lan.room.hostId === this.lan.playerId) {
+          this.sendLan({ type: 'fps_settings', map: m });
+        }
       });
 
       this.addListener(this.btnCamToggle, 'click', (e) => {
@@ -8172,7 +8189,7 @@
       this.resolveHorizontalColliders(p.pos, colRadius, prevFeetY);
 
       // Geometry-exact void-edge guard for irregular GLB arenas (prevents stepping off empty cutouts into the void)
-      if (this.mapSpatialIndex && wasOnGround && (this.currentMap === 'arena' || this.currentMap === 'blockout')) {
+      if (this.mapSpatialIndex && wasOnGround && (this.currentMap === 'arena' || this.currentMap === 'blockout' || CUSTOM_MAP_REGISTRY.has(this.currentMap))) {
         const hasFloorAt = (tx, tz) => this.getFloorHeightAt(tx, tz, prevFeetY, prevFeetY, colRadius) > this.voidKillY;
         if (!hasFloorAt(p.pos.x, p.pos.z)) {
           if (hasFloorAt(p.pos.x, prevZ)) {
@@ -9112,6 +9129,66 @@
       this.renderer.dispose();
     }
   }
+
+  window.AegisCustomMaps = {
+    register(list) {
+      CUSTOM_MAP_REGISTRY.clear();
+      for (const m of (Array.isArray(list) ? list : [])) {
+        if (m && m.id && m.glbUrl) {
+          CUSTOM_MAP_REGISTRY.set(m.id, {
+            id: m.id,
+            name: m.name || 'خريطة مخصصة',
+            glbUrl: m.glbUrl,
+            thumb: m.thumb || '/img/fps-map-blockout.webp?v=2',
+            maxDim: Number(m.maxDim) || 180,
+            desc: m.desc || 'خريطة GLB مستوردة مع تصادم تلقائي.'
+          });
+        }
+      }
+      if (window.FpsMiniGame) {
+        window.FpsMiniGame.mapBtns = Array.from(document.querySelectorAll('.map-btn'));
+      }
+    },
+    captureThumbnail(arrayBuffer) {
+      return new Promise((resolve) => {
+        try {
+          if (typeof THREE === 'undefined' || typeof THREE.GLTFLoader !== 'function') { resolve(null); return; }
+          const loader = new THREE.GLTFLoader();
+          loader.parse(arrayBuffer, '', (gltf) => {
+            try {
+              const root = gltf.scene;
+              const box = new THREE.Box3().setFromObject(root);
+              const size = new THREE.Vector3();
+              const center = new THREE.Vector3();
+              box.getSize(size);
+              box.getCenter(center);
+              const maxD = Math.max(size.x, size.y, size.z, 1);
+              const sScale = 40 / maxD;
+              root.scale.setScalar(sScale);
+              root.position.set(-center.x * sScale, -box.min.y * sScale, -center.z * sScale);
+              const w = 360, h = 210;
+              const r = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, alpha: false });
+              r.setSize(w, h);
+              r.setClearColor(0x0f172a, 1);
+              const s = new THREE.Scene();
+              s.add(new THREE.AmbientLight(0xffffff, 0.95));
+              const dir = new THREE.DirectionalLight(0xfff1d6, 0.9);
+              dir.position.set(35, 55, 30);
+              s.add(dir);
+              s.add(root);
+              const cam = new THREE.PerspectiveCamera(44, w / h, 0.5, 400);
+              cam.position.set(34, 24, 38);
+              cam.lookAt(0, (size.y * sScale) * 0.28, 0);
+              r.render(s, cam);
+              const url = r.domElement.toDataURL('image/jpeg', 0.82);
+              r.dispose();
+              resolve(url);
+            } catch (_) { resolve(null); }
+          }, () => resolve(null));
+        } catch (_) { resolve(null); }
+      });
+    }
+  };
 
   try {
     window.FpsMiniGame = new SciFiFpsController();

@@ -1,7 +1,9 @@
 package com.aegis.fps;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
@@ -9,6 +11,7 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -16,8 +19,10 @@ import android.webkit.WebViewClient;
 
 public class MainActivity extends Activity {
     private static final int PORT = 3005;
+    private static final int FILE_CHOOSER_REQ = 4092;
     private AegisLanServer server;
     private WebView webView;
+    private ValueCallback<Uri[]> fileChooserCallback = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -51,13 +56,49 @@ public class MainActivity extends Activity {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         s.setUserAgentString(s.getUserAgentString() + " AegisFpsApk");
 
-        webView.setWebChromeClient(new WebChromeClient());
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (fileChooserCallback != null) {
+                    fileChooserCallback.onReceiveValue(null);
+                }
+                fileChooserCallback = callback;
+                try {
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    String[] accepts = params != null ? params.getAcceptTypes() : null;
+                    boolean imgOnly = accepts != null && accepts.length == 1 && accepts[0] != null && accepts[0].startsWith("image/");
+                    intent.setType(imgOnly ? "image/*" : "*/*");
+                    startActivityForResult(Intent.createChooser(intent, "اختيار ملف"), FILE_CHOOSER_REQ);
+                    return true;
+                } catch (Exception e) {
+                    fileChooserCallback = null;
+                    return false;
+                }
+            }
+        });
         webView.setWebViewClient(new WebViewClient());
 
         setContentView(webView);
         applyImmersive();
 
         webView.loadUrl("http://127.0.0.1:" + server.getPort() + "/");
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == FILE_CHOOSER_REQ) {
+            if (fileChooserCallback != null) {
+                Uri[] results = null;
+                if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+                    results = new Uri[] { data.getData() };
+                }
+                fileChooserCallback.onReceiveValue(results);
+                fileChooserCallback = null;
+            }
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
     }
 
     private void applyImmersive() {

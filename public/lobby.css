@@ -1340,3 +1340,129 @@ body.hud-editing .hud-editor-bar {
   .al-deploy-btn { padding: 8px 12px; }
   .al-lan-col, .al-room-side { padding: 10px 12px; gap: 7px; }
 }
+
+/* === Aegis FPS Custom GLB Map Importer === */
+.al-import-map-btn {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(251, 191, 36, 0.72);
+  background: rgba(251, 191, 36, 0.16);
+  color: #fde68a;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+.al-import-map-btn:hover {
+  background: rgba(251, 191, 36, 0.28);
+  transform: translateY(-1px);
+}
+.al-map-card-lg.custom-map-card {
+  position: relative;
+}
+.al-map-del-btn {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(10, 14, 22, 0.85);
+  color: #f87171;
+  font-size: 14px;
+  line-height: 20px;
+  text-align: center;
+  cursor: pointer;
+  z-index: 4;
+  padding: 0;
+}
+.al-map-del-btn:hover {
+  background: #dc2626;
+  color: #fff;
+}
+.al-import-card {
+  width: min(92vw, 470px);
+  max-height: 90vh;
+  overflow-y: auto;
+}
+.al-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.al-modal-head h3 {
+  margin: 0;
+  font-size: 1.05rem;
+  color: #f8fafc;
+}
+.al-close-x {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(15, 23, 42, 0.7);
+  color: #e2e8f0;
+  font-size: 18px;
+  cursor: pointer;
+}
+.al-import-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.al-import-preview-wrap {
+  position: relative;
+  width: 100%;
+  height: 132px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #0b1120;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.al-import-preview-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.al-import-status {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 5px 8px;
+  background: rgba(8, 12, 20, 0.84);
+  color: #e2e8f0;
+  font-size: 0.76rem;
+  text-align: center;
+}
+.al-import-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.al-import-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8rem;
+  color: #cbd5e1;
+}
+.al-import-field input,
+.al-import-field select {
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(15, 23, 42, 0.78);
+  color: #f8fafc;
+  font-size: 0.84rem;
+}
+.al-import-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}

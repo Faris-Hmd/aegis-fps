@@ -145,6 +145,142 @@ function createServer(port = PORT, host = HOST) {
       return;
     }
 
+    // API: Custom imported GLB maps (list / save / delete)
+    const CUSTOM_MAPS_DIR = path.join(PUBLIC_DIR, 'assets', 'maps', 'custom');
+    const CUSTOM_MAPS_REGISTRY = path.join(CUSTOM_MAPS_DIR, 'maps.json');
+    const corsJsonHeaders = {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      'Cache-Control': 'no-store'
+    };
+    const readCustomMaps = () => {
+      try {
+        if (!fs.existsSync(CUSTOM_MAPS_REGISTRY)) return [];
+        const parsed = JSON.parse(fs.readFileSync(CUSTOM_MAPS_REGISTRY, 'utf8'));
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (_) {
+        return [];
+      }
+    };
+    const writeCustomMaps = (list) => {
+      fs.mkdirSync(CUSTOM_MAPS_DIR, { recursive: true });
+      fs.writeFileSync(CUSTOM_MAPS_REGISTRY, JSON.stringify(list, null, 2), 'utf8');
+    };
+
+    if (pathname.startsWith('/api/custom-maps') && req.method === 'OPTIONS') {
+      res.writeHead(204, corsJsonHeaders);
+      res.end();
+      return;
+    }
+
+    if (pathname === '/api/custom-maps' && req.method === 'GET') {
+      res.writeHead(200, corsJsonHeaders);
+      res.end(JSON.stringify({ maps: readCustomMaps() }));
+      return;
+    }
+
+    if (pathname === '/api/custom-maps' && req.method === 'POST') {
+      const MAX_BODY = 90 * 1024 * 1024;
+      let total = 0;
+      const chunks = [];
+      let aborted = false;
+      req.on('data', (chunk) => {
+        total += chunk.length;
+        if (total > MAX_BODY) {
+          aborted = true;
+          res.writeHead(413, corsJsonHeaders);
+          res.end(JSON.stringify({ ok: false, error: 'File too large (max ~65MB GLB).' }));
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => {
+        if (aborted) return;
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          const name = String(body.name || '').trim().slice(0, 40);
+          const glbBase64 = String(body.glbBase64 || '').replace(/^data:[^;]+;base64,/, '');
+          if (!name) {
+            res.writeHead(400, corsJsonHeaders);
+            res.end(JSON.stringify({ ok: false, error: 'Map name is required.' }));
+            return;
+          }
+          if (!glbBase64) {
+            res.writeHead(400, corsJsonHeaders);
+            res.end(JSON.stringify({ ok: false, error: 'GLB file data is required.' }));
+            return;
+          }
+
+          fs.mkdirSync(CUSTOM_MAPS_DIR, { recursive: true });
+          const id = `custom_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const glbFile = `${id}.glb`;
+          fs.writeFileSync(path.join(CUSTOM_MAPS_DIR, glbFile), Buffer.from(glbBase64, 'base64'));
+
+          let thumbUrl = '/img/fps-map-blockout.webp?v=2';
+          let thumbFile = null;
+          if (typeof body.thumbDataUrl === 'string') {
+            const m = body.thumbDataUrl.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i);
+            if (m) {
+              const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
+              thumbFile = `${id}.${ext}`;
+              fs.writeFileSync(path.join(CUSTOM_MAPS_DIR, thumbFile), Buffer.from(m[2], 'base64'));
+              thumbUrl = `/assets/maps/custom/${thumbFile}`;
+            }
+          }
+
+          const rawMaxDim = Number(body.maxDim);
+          const maxDim = Number.isFinite(rawMaxDim) && rawMaxDim >= 40 && rawMaxDim <= 500 ? Math.round(rawMaxDim) : 180;
+          const desc = String(body.desc || 'خريطة GLB مستوردة مع تصادم تلقائي.').trim().slice(0, 120);
+
+          const entry = {
+            id,
+            name,
+            desc,
+            glbUrl: `/assets/maps/custom/${glbFile}`,
+            thumb: thumbUrl,
+            glbFile,
+            thumbFile,
+            maxDim,
+            createdAt: Date.now()
+          };
+          const list = readCustomMaps();
+          list.push(entry);
+          writeCustomMaps(list);
+
+          res.writeHead(201, corsJsonHeaders);
+          res.end(JSON.stringify({ ok: true, map: entry }));
+        } catch (err) {
+          res.writeHead(400, corsJsonHeaders);
+          res.end(JSON.stringify({ ok: false, error: err.message || 'Invalid map payload.' }));
+        }
+      });
+      return;
+    }
+
+    if (pathname.startsWith('/api/custom-maps/') && req.method === 'DELETE') {
+      const id = decodeURIComponent(pathname.slice('/api/custom-maps/'.length)).replace(/[^a-zA-Z0-9_-]/g, '');
+      const list = readCustomMaps();
+      const idx = list.findIndex((m) => m && m.id === id);
+      if (idx === -1) {
+        res.writeHead(404, corsJsonHeaders);
+        res.end(JSON.stringify({ ok: false, error: 'Map not found.' }));
+        return;
+      }
+      const [removed] = list.splice(idx, 1);
+      writeCustomMaps(list);
+      for (const f of [removed.glbFile, removed.thumbFile]) {
+        if (f && !f.includes('..') && !f.includes('/') && !f.includes('\\')) {
+          try { fs.unlinkSync(path.join(CUSTOM_MAPS_DIR, f)); } catch (_) {}
+        }
+      }
+      res.writeHead(200, corsJsonHeaders);
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
     if (pathname === '/api/qr') {
       const roomCode = (urlObj.searchParams.get('room') || '')
         .toUpperCase()

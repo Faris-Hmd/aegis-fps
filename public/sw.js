@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'aegis-fps-v25';
+const CACHE_NAME = 'aegis-fps-v26';
 const CORE_ASSETS = [
   '/',
   '/index.html',
